@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#060607">
+  <meta name="referrer" content="no-referrer">
+  <title>拿我纸来 · 本地视频库</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3CradialGradient id='g' cx='.3' cy='.2' r='1.2'%3E%3Cstop offset='0' stop-color='%23ffd9a8'/%3E%3Cstop offset='.45' stop-color='%23ffa64a'/%3E%3Cstop offset='1' stop-color='%23ee6d0c'/%3E%3C/radialGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='10' fill='url(%23g)'/%3E%3Cpath d='M12.6 9.3v13.4a.8.8 0 0 0 1.22.68l10.4-6.7a.8.8 0 0 0 0-1.36L13.82 8.62a.8.8 0 0 0-1.22.68Z' fill='%231c0e02'/%3E%3C/svg%3E">
+
+  <link rel="stylesheet" href="assets/css/tokens.css">
+  <link rel="stylesheet" href="assets/css/base.css">
+  <link rel="stylesheet" href="assets/css/components.css">
+  <link rel="stylesheet" href="assets/css/home.css">
+  <link rel="stylesheet" href="assets/css/player.css">
+</head>
+<body data-view="home">
+
+  <!-- 氛围背景：分层光效 + 颗粒 + 暗角 -->
+  <div class="bg" aria-hidden="true">
+    <div class="bg__light bg__light--a"></div>
+    <div class="bg__light bg__light--b"></div>
+    <div class="bg__light bg__light--c"></div>
+    <div class="bg__grain"></div>
+    <div class="bg__vignette"></div>
+  </div>
+
+  <header class="topbar" id="topbar">
+    <div class="topbar__inner">
+      <a class="backlink" href="#/" aria-label="返回视频库" data-tip="返回视频库">
+        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5.5 8.5 12l6.5 6.5"/></svg>
+      </a>
+
+      <a class="brand" href="#/" aria-label="拿我纸来 首页">
+        <span class="brand__mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M9.4 6.6v10.8a.7.7 0 0 0 1.07.6l8.3-5.4a.7.7 0 0 0 0-1.2l-8.3-5.4a.7.7 0 0 0-1.07.6Z" fill="currentColor" stroke="none"/></svg>
+        </span>
+        <span class="brand__cn">拿我纸来</span>
+        <span class="brand__en">NWZL</span>
+      </a>
+
+      <div class="search" role="search">
+        <svg class="ic search__ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
+        <input class="search__input" id="search" type="search" autocomplete="off" spellcheck="false" placeholder="搜索标题、文件名或来源…" aria-label="搜索视频">
+        <span class="search__hint" aria-hidden="true"><kbd class="kbd">/</kbd></span>
+        <button class="search__clear" id="search-clear" type="button" aria-label="清除搜索" hidden>
+          <svg class="ic ic--sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
+      </div>
+
+      <nav class="topbar__nav" aria-label="快捷操作">
+        <button class="btn btn--icon btn--ghost" id="btn-random" type="button" aria-label="随机播放" data-tip="随机播放" data-key="R">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h3.2c1.5 0 2.6.7 3.4 2l3.8 6c.8 1.3 1.9 2 3.4 2H21"/><path d="M3 17h3.2c1.2 0 2.1-.4 2.8-1.2M14.6 8.2c.8-1.1 1.8-1.2 2.8-1.2H21"/><path d="M18.5 4.5 21 7l-2.5 2.5M18.5 14.5 21 17l-2.5 2.5"/></svg>
+        </button>
+        <button class="btn btn--icon btn--ghost" id="btn-blur" type="button" aria-label="隐私模式" aria-pressed="false"></button>
+        <button class="btn btn--icon btn--ghost" id="btn-keys" type="button" aria-label="键盘快捷键" data-tip="键盘快捷键" data-key="?">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="5.5" width="19" height="13" rx="3"/><path d="M6.5 9.5h.01M10 9.5h.01M13.5 9.5h.01M17 9.5h.01M6.5 12.8h.01M10 12.8h.01M13.5 12.8h.01M17 12.8h.01M8 15.6h8"/></svg>
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="view view--home is-active" id="view-home" aria-label="视频库">
+      <div class="page">
+        <div class="filters" id="filters">
+          <div class="seg glass" id="view-seg" role="tablist" aria-label="内容">
+            <i class="seg__thumb" aria-hidden="true"></i>
+            <button class="seg__btn" type="button" role="tab" data-val="all" aria-selected="true">全部</button>
+            <button class="seg__btn" type="button" role="tab" data-val="fav" aria-selected="false">收藏<span class="seg__n" id="n-fav">0</span></button>
+            <button class="seg__btn" type="button" role="tab" data-val="history" aria-selected="false">历史<span class="seg__n" id="n-history">0</span></button>
+          </div>
+          <div class="filters__chips" id="src-chips" role="group" aria-label="来源"></div>
+          <div class="filters__end">
+            <button class="chip" id="btn-clear" type="button" hidden>清除筛选</button>
+            <div class="menu" id="sort-menu">
+              <button class="menu__btn" type="button" aria-haspopup="listbox" aria-expanded="false" aria-label="排序">
+                <svg class="ic ic--sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M4 12h7M4 17h4M17 5v14M14 16l3 3 3-3"/></svg>
+                <span class="menu__label">默认顺序</span>
+                <svg class="ic ic--sm ic--chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9.5l6 6 6-6"/></svg>
+              </button>
+              <div class="menu__pop glass" role="listbox" aria-label="排序方式"></div>
+            </div>
+          </div>
+        </div>
+        <div id="home-body"></div>
+      </div>
+    </section>
+
+    <section class="view view--player" id="view-player" aria-label="播放器"></section>
+  </main>
+
+  <footer class="foot">
+    <span id="foot-brand">拿我纸来 NWZL</span>
+    <span class="dot" aria-hidden="true"></span>
+    <span id="foot-stat">本地视频库</span>
+    <span class="dot" aria-hidden="true"></span>
+    <span>收藏、历史与进度只保存在本机浏览器</span>
+  </footer>
+
+  <noscript>
+    <div style="position:fixed;inset:0;display:grid;place-items:center;background:#060607;color:#f7f3ec;z-index:999">
+      <p>这个视频站需要启用 JavaScript 才能运行。</p>
+    </div>
+  </noscript>
+
+  <script src="assets/js/icons.js"></script>
+  <script src="assets/js/store.js"></script>
+  <script src="assets/js/ui.js"></script>
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/home.js"></script>
+  <script src="assets/js/player.js"></script>
+  <script src="assets/js/main.js"></script>
+</body>
+</html>

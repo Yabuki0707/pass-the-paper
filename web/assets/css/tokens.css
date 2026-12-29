@@ -1,0 +1,153 @@
+/* ==========================================================================
+   拿我纸来 NWZL — 设计系统 / Design Tokens
+   --------------------------------------------------------------------------
+   一切视觉决策都从这里取值：颜色、字体、字号阶梯、间距、圆角、阴影、
+   玻璃材质、动效曲线、布局尺度。改这里一处，全站跟着变。
+   ========================================================================== */
+
+:root {
+  color-scheme: dark;
+
+  /* ── 墨色阶 ───────────────────────────────────────────────
+     带极轻暖调的黑，避免纯灰的“工程感”。越靠前越深。 */
+  --ink-950: #030304;
+  --ink-900: #08080a;
+  --ink-850: #0d0d10;
+  --ink-800: #121215;
+  --ink-750: #17171b;
+  --ink-700: #1d1d22;
+  --ink-600: #27272e;
+  --ink-500: #34343d;
+
+  /* ── 文字 ─────────────────────────────────────────────────
+     暖白，而不是冷白；三级文字仍要保证在黑底上读得清。 */
+  --text-1: #f7f3ec;
+  --text-2: #bdb6ac;
+  --text-3: #8d877e;
+  --text-4: #635e58;
+
+  /* ── 主色：橙 ─────────────────────────────────────────────
+     黑 + 橙是底色性格；橙只给“主动作 / 正在播放 / 选中”。 */
+  --brand-200: #ffe2bd;
+  --brand-300: #ffc47f;
+  --brand-400: #ffa64a;
+  --brand-500: #ff8a1f;
+  --brand-600: #ee6d0c;
+  --brand-700: #b94f04;
+  --brand-glow: rgba(255, 138, 31, .42);
+  --brand-soft: rgba(255, 138, 31, .14);
+
+  /* ── 点睛色：青 ───────────────────────────────────────────
+     冷暖对比里的“冷”。只用于状态语义：已看完、进度、第二个来源。 */
+  --accent-300: #93f0e4;
+  --accent-400: #4fd8c8;
+  --accent-500: #23b9a9;
+  --accent-glow: rgba(79, 216, 200, .32);
+  --accent-soft: rgba(79, 216, 200, .13);
+
+  --danger: #ff5a6c;
+  --danger-soft: rgba(255, 90, 108, .14);
+
+  /* ── 线条 ───────────────────────────────────────────────── */
+  --line-1: rgba(255, 255, 255, .06);
+  --line-2: rgba(255, 255, 255, .10);
+  --line-3: rgba(255, 255, 255, .18);
+  --line-strong: rgba(255, 255, 255, .30);
+
+  /* ── 字体 ─────────────────────────────────────────────────
+     不引入外网字体，全部落到系统里最有性格的那几款：
+     西文 Segoe UI Variable，中文鸿蒙/小米/雅黑，时间码 Bahnschrift（DIN 味），
+     品牌字标用宋体。 */
+  --font-sans:
+    "Segoe UI Variable Text", "Segoe UI", "HarmonyOS Sans SC", "MiSans",
+    "Microsoft YaHei UI", "PingFang SC", "Hiragino Sans GB",
+    "Noto Sans CJK SC", "Source Han Sans SC", system-ui, sans-serif;
+  --font-display:
+    "Segoe UI Variable Display", "Segoe UI Variable Text", "Segoe UI",
+    "HarmonyOS Sans SC", "MiSans", "Microsoft YaHei UI", "PingFang SC",
+    "Noto Sans CJK SC", sans-serif;
+  --font-num:
+    "Bahnschrift", "DIN Alternate", "Segoe UI Variable Display", "Segoe UI",
+    "Microsoft YaHei UI", sans-serif;
+  --font-mono:
+    "Cascadia Mono", "Consolas", "Sarasa Mono SC", ui-monospace, monospace;
+  --font-serif:
+    "Source Han Serif SC", "Noto Serif CJK SC", "STZhongsong", "SimSun",
+    "Songti SC", serif;
+
+  /* ── 字号阶梯 ───────────────────────────────────────────── */
+  --fs-2xs: 11px;
+  --fs-xs: 12px;
+  --fs-sm: 13px;
+  --fs-md: 15px;
+  --fs-lg: 17px;
+  --fs-xl: 21px;
+  --fs-2xl: 27px;
+  --fs-3xl: 36px;
+  --fs-4xl: 48px;
+
+  /* ── 间距：4 的倍数 ─────────────────────────────────────── */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --sp-7: 32px;
+  --sp-8: 40px;
+  --sp-9: 56px;
+  --sp-10: 72px;
+
+  /* ── 圆角 ───────────────────────────────────────────────── */
+  --r-xs: 6px;
+  --r-sm: 10px;
+  --r-md: 14px;
+  --r-lg: 20px;
+  --r-xl: 28px;
+  --r-2xl: 36px;
+  --r-pill: 999px;
+
+  /* ── 阴影：接触阴影 + 环境阴影，双层才有“浮起来”的重量 ─── */
+  --shadow-1: 0 1px 1px rgba(0, 0, 0, .5), 0 2px 6px rgba(0, 0, 0, .35);
+  --shadow-2: 0 2px 4px rgba(0, 0, 0, .45), 0 12px 28px -8px rgba(0, 0, 0, .6);
+  --shadow-3: 0 4px 10px rgba(0, 0, 0, .5), 0 28px 60px -16px rgba(0, 0, 0, .7);
+  --shadow-4: 0 8px 20px rgba(0, 0, 0, .5), 0 48px 120px -24px rgba(0, 0, 0, .8);
+
+  /* ── 液态玻璃 ─────────────────────────────────────────────
+     三层厚度：thin（小控件）/ base（栏、浮层）/ thick（弹窗、toast）。
+     玻璃 = 底色染色 + 背景模糊与增饱和 + 顶部镜面渐变 + 渐变描边 + 投影。 */
+  --glass-tint: 20, 20, 24;
+  --glass-hi: 255, 255, 255;
+  --glass-blur-thin: 14px;
+  --glass-blur: 26px;
+  --glass-blur-thick: 52px;
+  --glass-sat: 1.7;
+  --glass-spec: .15;   /* 顶部镜面强度 */
+  --glass-rim: .36;    /* 描边高光强度 */
+
+  /* ── 动效 ─────────────────────────────────────────────────
+     以“减速”为主：expo-out 做入场，略带过冲的弹簧做按压与弹出。 */
+  --ease-out: cubic-bezier(.16, 1, .3, 1);
+  --ease-spring: cubic-bezier(.34, 1.42, .64, 1);
+  --ease-soft-spring: cubic-bezier(.22, 1.12, .36, 1);
+  --ease-in-out: cubic-bezier(.65, 0, .35, 1);
+  --ease-in: cubic-bezier(.5, 0, .9, .4);
+  --dur-1: 110ms;
+  --dur-2: 190ms;
+  --dur-3: 320ms;
+  --dur-4: 520ms;
+  --dur-5: 820ms;
+
+  /* ── 布局 ───────────────────────────────────────────────── */
+  --topbar-h: 64px;
+  --page-max: 1600px;
+  --gutter: clamp(16px, 3vw, 40px);
+  --side-w: 368px;
+
+  --z-base: 1;
+  --z-sticky: 20;
+  --z-pop: 40;
+  --z-toast: 60;
+  --z-modal: 80;
+  --z-tip: 90;
+}

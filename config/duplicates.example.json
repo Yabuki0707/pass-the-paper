@@ -1,0 +1,10 @@
+{
+  "groups": [
+    {
+      "primary": "FILE_ID_001",
+      "duplicates": [
+        "FILE_ID_003"
+      ]
+    }
+  ]
+}

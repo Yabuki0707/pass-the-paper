@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Nwzl.Core/Nwzl.Core.csproj" />
+    <Project Path="src/Nwzl.Cli/Nwzl.Cli.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Nwzl.Core.Tests/Nwzl.Core.Tests.csproj" />
+  </Folder>
+</Solution>

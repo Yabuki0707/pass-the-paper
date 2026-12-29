@@ -1,0 +1,56 @@
+# Build outputs
+bin/
+obj/
+publish/
+artifacts/
+TestResults/
+*.user
+*.suo
+*.cache
+
+# Local runtime config, credentials, and personal media state
+nwzl.json
+pkdl.json
+config.local.json
+config/local*.json
+links.json
+newlinks_list.json
+duplicates.json
+share_times.json
+download_archive.json
+download_archive.csv
+nwzl_state.json
+pkdl_state.json
+nwzl_events.jsonl
+pkdl_events.jsonl
+status.json
+stop.flag
+*.lock
+*.dlstate.json
+*.pfx
+*.pem
+*.key
+.env
+.env.*
+*.log
+*.tmp
+
+# Local media / generated caches (never commit personal libraries)
+/local/
+/state/
+/data/
+/thumbs/
+/sprites/
+/downloads/
+/media/
+
+# External helper binaries
+tools/usque/
+*.exe
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vs/
+.vscode/
+.idea/

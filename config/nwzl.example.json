@@ -1,0 +1,151 @@
+{
+  "shareId": "YOUR_SHARE_ID",
+  "outDir": "downloads",
+  "libraryRoot": "",
+  "linksFile": "links.json",
+  "stateFile": "nwzl_state.json",
+  "eventsFile": "nwzl_events.jsonl",
+  "statusFile": "status.json",
+  "duplicatesFile": "duplicates.json",
+  "archiveFile": "download_archive.json",
+  "archiveCsvFile": "download_archive.csv",
+  "shareTimesFile": "share_times.json",
+  "ffmpegDir": "",
+  "lanes": [
+    {
+      "name": "direct",
+      "kind": "direct",
+      "proxy": "",
+      "egressIp": null,
+      "conns": 4,
+      "urlPrefix": null
+    },
+    {
+      "name": "usque-1",
+      "kind": "usque",
+      "proxy": "http://127.0.0.1:18000",
+      "egressIp": null,
+      "conns": 8,
+      "urlPrefix": null
+    },
+    {
+      "name": "worker-1",
+      "kind": "worker",
+      "proxy": "",
+      "egressIp": null,
+      "conns": 4,
+      "urlPrefix": "https://worker.example.com/?url="
+    }
+  ],
+  "monitorPort": 0,
+  "usqueDir": "",
+  "apiProxy": "",
+  "accountPoolDir": "",
+  "titlePipeline": {
+    "baseUrl": "https://api.example.com/v1",
+    "model": "vision-model-id",
+    "apiKey": "",
+    "temperature": 0.4,
+    "timeoutSeconds": 180,
+    "concurrency": 4,
+    "promptVersion": 1,
+    "frameCount": 12,
+    "framesPerSheet": 3,
+    "maxTitleLength": 40,
+    "maxSummaryLength": 80,
+    "stateDir": "state/titles",
+    "renameLogFile": "state/rename-log.json",
+    "summariesFile": "data/summaries.json",
+    "promptFile": "prompt.md",
+    "systemPrompt": "",
+    "userPromptTemplate": "",
+    "exampleTitles": [
+      "EP01 镜头语言与三点布光基础",
+      "03-15 摄影棚布景拆解与机位复盘"
+    ],
+    "skipDirs": [
+      "assets",
+      "data",
+      "tools",
+      "state",
+      "web"
+    ],
+    "namingRules": [
+      {
+        "name": "episode",
+        "pattern": "(?i)(?:ep|episode)[\\s._-]*(\\d+)",
+        "kind": "ep",
+        "episodeGroup": 1,
+        "monthGroup": 1,
+        "dayGroup": 2
+      },
+      {
+        "name": "episode_preview",
+        "pattern": "(?i)(?:ep|episode)[\\s._-]*(\\d+)[\\s._-]*(?:preview|trailer)",
+        "kind": "ep_preview",
+        "episodeGroup": 1,
+        "monthGroup": 1,
+        "dayGroup": 2
+      },
+      {
+        "name": "month_day",
+        "pattern": "(?<!\\d)(\\d{2})[-_](\\d{2})(?!\\d)",
+        "kind": "date",
+        "episodeGroup": 1,
+        "monthGroup": 1,
+        "dayGroup": 2
+      },
+      {
+        "name": "extra",
+        "pattern": "(?i)(?:bonus|extra|qa)",
+        "kind": "extra",
+        "episodeGroup": 1,
+        "monthGroup": 1,
+        "dayGroup": 2
+      }
+    ],
+    "extraHeaders": {}
+  },
+  "manifest": {
+    "libraryName": "拿我纸来",
+    "librarySubtitle": "NWZL",
+    "dataDir": "data",
+    "spriteFrames": 32,
+    "spriteCols": 8,
+    "thumbnailWidth": 800,
+    "thumbnailHeight": 450,
+    "spriteWidth": 192,
+    "spriteHeight": 108,
+    "concurrency": 4,
+    "skipDirs": [
+      "assets",
+      "data",
+      "tools",
+      "state",
+      "web"
+    ]
+  },
+  "server": {
+    "host": "127.0.0.1",
+    "port": 8080,
+    "webRoot": "web",
+    "httpsPfxPath": null,
+    "pfxPassword": null,
+    "maxConcurrentRequests": 64,
+    "allowLan": false,
+    "allowedExtensions": [
+      ".mp4",
+      ".m4v",
+      ".webm",
+      ".mkv",
+      ".mov",
+      ".avi",
+      ".flv",
+      ".ts",
+      ".wmv",
+      ".mpg",
+      ".mpeg",
+      ".3gp"
+    ]
+  }
+}

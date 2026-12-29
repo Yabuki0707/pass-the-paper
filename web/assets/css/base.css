@@ -1,0 +1,288 @@
+/* ==========================================================================
+   拿我纸来 NWZL — 基底 / Base
+   重置、背景氛围、排版基础、液态玻璃材质、视图转场
+   ========================================================================== */
+
+*,
+*::before,
+*::after { box-sizing: border-box; }
+
+[hidden] { display: none !important; }
+
+html {
+  -webkit-text-size-adjust: 100%;
+  scrollbar-gutter: stable;
+}
+
+body {
+  margin: 0;
+  min-height: 100%;
+  background: var(--ink-950);
+  color: var(--text-1);
+  font: 500 var(--fs-md)/1.55 var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  overflow-x: hidden;
+}
+
+h1, h2, h3, h4, p, figure { margin: 0; }
+ul, ol { margin: 0; padding: 0; list-style: none; }
+a { color: inherit; text-decoration: none; }
+button, input, select { font: inherit; color: inherit; }
+button { cursor: pointer; }
+img, svg, video, canvas { display: block; max-width: 100%; }
+::selection { background: rgba(255, 138, 31, .38); color: #fff; }
+
+:focus { outline: none; }
+:focus-visible {
+  outline: 2px solid var(--brand-400);
+  outline-offset: 2px;
+  border-radius: var(--r-xs);
+}
+
+/* 滚动条：细、无轨、悬停才明显 */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, .13);
+  border: 2px solid transparent;
+  background-clip: content-box;
+  border-radius: var(--r-pill);
+}
+::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, .26); background-clip: content-box; }
+
+/* ── 图标 / 键帽 / 圆点 ─────────────────────────────────── */
+.ic {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.ic--sm { width: 15px; height: 15px; }
+.ic--lg { width: 22px; height: 22px; }
+.ic--xl { width: 30px; height: 30px; stroke-width: 1.4; }
+
+.kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 6px;
+  font: 600 var(--fs-2xs)/1 var(--font-num);
+  letter-spacing: .02em;
+  color: var(--text-2);
+  background: rgba(255, 255, 255, .07);
+  box-shadow:
+    inset 0 0 0 1px var(--line-2),
+    inset 0 1px 0 rgba(255, 255, 255, .10),
+    0 1px 0 rgba(0, 0, 0, .5);
+}
+
+.dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--c, var(--brand-500));
+  box-shadow: 0 0 10px var(--c, var(--brand-500));
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px; height: 1px;
+  margin: -1px; padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ==========================================================================
+   背景氛围：三层光斑 + 胶片颗粒 + 暗角。绝不平涂。
+   ========================================================================== */
+
+.bg {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+  background: radial-gradient(140% 100% at 50% 0%, #0e0e12 0%, var(--ink-950) 64%);
+}
+
+.bg__light { position: absolute; inset: -30%; }
+
+.bg__light--a {
+  background: radial-gradient(38% 34% at 22% 18%, rgba(255, 138, 31, .21), rgba(255, 138, 31, 0) 70%);
+  animation: drift-a 46s var(--ease-in-out) infinite alternate;
+}
+
+.bg__light--b {
+  background: radial-gradient(34% 30% at 82% 12%, rgba(79, 216, 200, .11), rgba(79, 216, 200, 0) 70%);
+  animation: drift-b 58s var(--ease-in-out) infinite alternate;
+}
+
+.bg__light--c {
+  background: radial-gradient(48% 42% at 50% 97%, rgba(238, 109, 12, .13), rgba(238, 109, 12, 0) 70%);
+}
+
+.bg__grain {
+  position: absolute;
+  inset: 0;
+  opacity: .5;
+  mix-blend-mode: overlay;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='200'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .5 0 0 0 0 .5 0 0 0 0 .5 0 0 0 .32 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+.bg__vignette {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(120% 95% at 50% 34%, rgba(0, 0, 0, 0) 48%, rgba(0, 0, 0, .62) 100%);
+}
+
+@keyframes drift-a {
+  from { transform: translate3d(-3%, -2%, 0) scale(1); }
+  to   { transform: translate3d(4%, 3%, 0) scale(1.08); }
+}
+
+@keyframes drift-b {
+  from { transform: translate3d(3%, 1%, 0) scale(1.05); }
+  to   { transform: translate3d(-4%, 4%, 0) scale(.96); }
+}
+
+/* ==========================================================================
+   液态玻璃
+   染色 + 模糊/增饱和 + 顶部镜面 + 渐变描边（上亮下暗）+ 双层投影。
+   ========================================================================== */
+
+.glass {
+  position: relative;
+  background:
+    linear-gradient(180deg,
+      rgba(var(--glass-hi), var(--glass-spec)) 0%,
+      rgba(var(--glass-hi), .035) 40%,
+      rgba(var(--glass-hi), 0) 72%),
+    rgba(var(--glass-tint), .56);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-sat));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-sat));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, .13),
+    inset 0 -1px 0 rgba(255, 255, 255, .03),
+    var(--shadow-3);
+}
+
+/* 镜面描边：1px 渐变边框，左上最亮，像玻璃被光扫过 */
+.glass::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  padding: 1px;
+  border-radius: inherit;
+  pointer-events: none;
+  background: linear-gradient(155deg,
+    rgba(255, 255, 255, var(--glass-rim)) 0%,
+    rgba(255, 255, 255, .09) 26%,
+    rgba(255, 255, 255, 0) 50%,
+    rgba(255, 255, 255, .07) 100%);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+}
+
+.glass--thin {
+  background:
+    linear-gradient(180deg, rgba(var(--glass-hi), .12), rgba(var(--glass-hi), .02) 60%),
+    rgba(var(--glass-tint), .42);
+  -webkit-backdrop-filter: blur(var(--glass-blur-thin)) saturate(1.5);
+  backdrop-filter: blur(var(--glass-blur-thin)) saturate(1.5);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, .11),
+    var(--shadow-2);
+}
+
+.glass--thick {
+  background:
+    linear-gradient(180deg, rgba(var(--glass-hi), .13), rgba(var(--glass-hi), .03) 46%, rgba(var(--glass-hi), 0) 78%),
+    rgba(var(--glass-tint), .74);
+  -webkit-backdrop-filter: blur(var(--glass-blur-thick)) saturate(1.8);
+  backdrop-filter: blur(var(--glass-blur-thick)) saturate(1.8);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, .15),
+    var(--shadow-4);
+}
+
+/* 跟随指针的高光：让玻璃“活”起来（JS 写入 --mx / --my） */
+.glass--live::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--dur-3) var(--ease-out);
+  background: radial-gradient(260px circle at var(--mx, 50%) var(--my, 0%), rgba(255, 255, 255, .16), rgba(255, 255, 255, 0) 62%);
+}
+.glass--live:hover::after { opacity: 1; }
+
+/* ==========================================================================
+   视图与页面骨架
+   ========================================================================== */
+
+main { position: relative; z-index: var(--z-base); }
+
+.view { display: none; }
+.view.is-active {
+  display: block;
+  animation: view-in var(--dur-4) var(--ease-out) both;
+}
+.view.is-leaving {
+  display: block;
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  pointer-events: none;
+  animation: view-out 150ms var(--ease-in) both;
+}
+
+@keyframes view-in {
+  from { opacity: 0; transform: translate3d(0, 12px, 0); }
+}
+@keyframes view-out {
+  to { opacity: 0; }
+}
+
+.page {
+  max-width: var(--page-max);
+  margin: 0 auto;
+  padding: 0 var(--gutter) var(--sp-10);
+}
+
+@keyframes fade-in {
+  from { opacity: 0; }
+}
+
+@keyframes rise-in {
+  from { opacity: 0; transform: translate3d(0, 16px, 0); }
+}
+
+/* ==========================================================================
+   无障碍：尊重“减少动态效果”
+   ========================================================================== */
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *,
+  *::before,
+  *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "shareId": "YOUR_SHARE_ID",
+  "shareName": "SampleArchive",
+  "files": [
+    {
+      "id": "FILE_ID_001",
+      "name": "Course_EP01_LightingBasics.mp4",
+      "size": 524288000,
+      "ancestors": [
+        "CategoryA",
+        "LightingSeries"
+      ]
+    },
+    {
+      "id": "FILE_ID_002",
+      "name": "Workshop_03-15_ColorGrading.mp4",
+      "size": 1073741824,
+      "ancestors": [
+        "CategoryB",
+        "Workshops"
+      ]
+    },
+    {
+      "id": "FILE_ID_003",
+      "name": "Course_EP01_LightingBasics_Copy.mp4",
+      "size": 524288000,
+      "ancestors": [
+        "CategoryA",
+        "Mirrors"
+      ]
+    }
+  ]
+}
