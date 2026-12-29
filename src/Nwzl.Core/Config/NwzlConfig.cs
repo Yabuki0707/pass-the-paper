@@ -154,6 +154,8 @@ public sealed class TitlePipelineConfig
     /// <summary>Prefer NWZL_LLM_API_KEY env var rather than storing plaintext keys in JSON.</summary>
     public string ApiKey { get; set; } = "";
     public double Temperature { get; set; } = 0.4;
+    /// <summary>Optional reasoning effort sent as "reasoning_effort" in the chat completions body (e.g. low / medium / high / none). Null or blank omits the field.</summary>
+    public string? ReasoningEffort { get; set; }
     public int TimeoutSeconds { get; set; } = 180;
     public int Concurrency { get; set; } = 4;
     public int PromptVersion { get; set; } = 1;

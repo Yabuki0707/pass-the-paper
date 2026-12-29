@@ -1,4 +1,4 @@
-# AGENTS.md — Machine-First Handbook for `nwzl` (`v1.1.1`)
+# AGENTS.md — Machine-First Handbook for `nwzl` (`v1.1.2`)
 
 `nwzl` (**拿我纸来 / `pass-the-paper`**) is an **Agent-first** single-solution .NET 10 CLI for multi-lane downloading, pluggable external sources (`IDownloadSource`), AI-assisted title/tag/archive curation, HEVC compatibility repair, safe deduplication, manifest/subtitle/sprite indexing, and hardened local HTTPS/PWA playback.
 
@@ -29,7 +29,7 @@ This file is written directly for AI Agents (Claude Code, Codex, Antigravity, Cu
 
 ---
 
-## 2. Exact Command Surface (`v1.1.1`)
+## 2. Exact Command Surface (`v1.1.2`)
 
 Do **not** invent flags outside this table.
 
@@ -43,7 +43,7 @@ Do **not** invent flags outside this table.
 | `nwzl lanes` | `list\|probe\|restart [--config <path>] [--lane <name>] [--json]` | No | Inspect, probe, or restart enabled `usque` lanes (never `direct`) |
 | `nwzl sources` | `list\|resolve [--config <path>] [--url <uri>] [--file <path>] [--source <name>] [--json]` | No | Inspect registered sources (`pikpak`/`direct`/`external`) or probe URLs |
 | `nwzl archive build` | `[--config <path>] [--json]` | Yes | Build `download_archive.json` & UTF-8 BOM RFC-4180 `.csv` |
-| `nwzl title` | `run\|apply\|status [--config <path>] [--apply-only] [--dry-run] [--preview-llm] [--limit <n>] [--only <kw>] [--force] [--json]` | Yes | Vision AI titles (keeps `第NN期`/`番外`/`EP`/`SxxExx` prefixes via `preserveSeriesPrefixes`, custom `preservePrefix` / `prefixFormat` rules without consuming `maxTitleLength` budget), optional non-filename tags (`enableTags`), safe rename (`rename-log.json` chains honored by `nwzl run`) |
+| `nwzl title` | `run\|apply\|status [--config <path>] [--apply-only] [--dry-run] [--preview-llm] [--limit <n>] [--only <kw>] [--force] [--json]` | Yes | Vision AI titles (keeps `第NN期`/`番外`/`EP`/`SxxExx` prefixes via `preserveSeriesPrefixes`, custom `preservePrefix` / `prefixFormat` rules without consuming `maxTitleLength` budget, optional `reasoningEffort` e.g. `low`/`none`), optional non-filename tags (`enableTags`), safe rename (`rename-log.json` chains honored by `nwzl run`) |
 | `nwzl manifest build` | `[--config <path>] [--incremental] [--force] [--no-sprites] [--json]` | Yes | Probe media, detect HEVC, discover `.vtt`/`.srt` subtitles, build thumbs/sprites & `manifest.json` |
 | `nwzl transcode` | `[--config <path>] [--dry-run] [--apply] [--replace] [--all] [--out <dir>] [--crf <n>] [--max-height <n>] [--audio-bitrate <ab>] [--concurrency <n>] [--only <kw>] [--limit <n>] [--report <path>] [--json]` | Yes (with `--apply`) | Repair HEVC/incompatible videos to H.264/AAC MP4 (`faststart`); `.bak` kept on `--replace` |
 | `nwzl dedupe` | `[--config <path>] [--dry-run] [--move-to-trash] [--trash-dir <dir>] [--log <path>] [--probe-dimensions] [--fast] [--json]` | Yes (with `--move-to-trash`) | Exact fingerprint + SHA-256 duplicate finder; moves to trash dir with `dedupe-log.json` undo manifest |
@@ -113,14 +113,23 @@ When `ok` is `false`, inspect `exitCode` and `errorCode`. Note `nwzl serve --jso
 3. nwzl doctor --config ./local/nwzl.json --offline --json
 ```
 
-### B. Multi-Source / Direct URL Download (e.g. YunX / OpenList outputs)
-```text
-1. nwzl sources list --config ./local/nwzl.json --json
-2. nwzl sources resolve --config ./local/nwzl.json --file ./local/urls.txt --json
-3. nwzl run --config ./local/nwzl.json --from-file ./local/urls.txt --dry-run --json
-4. nwzl run --config ./local/nwzl.json --from-file ./local/urls.txt --post-pipeline --json
-```
-See [docs/SOURCES.md](docs/SOURCES.md) for the external resolver JSON contract and license boundary.
+### B. External Cloud-Drive Bridge (`IDownloadSource`: YunX / OpenList / AList)
+
+`nwzl` does **not** bundle or copy third-party cloud-drive parsers (such as AGPL-3.0 `YunX-Desktop`). Use either path below:
+
+1. **Direct URL handoff (recommended, zero scripting)** — export resolved `http(s)://` URLs from YunX / OpenList / AList into `./local/urls.txt` (one URL per line, `#` comments allowed):
+   ```text
+   1. nwzl sources list --config ./local/nwzl.json --json
+   2. nwzl sources resolve --config ./local/nwzl.json --file ./local/urls.txt --json
+   3. nwzl run --config ./local/nwzl.json --from-file ./local/urls.txt --dry-run --json
+   4. nwzl run --config ./local/nwzl.json --from-file ./local/urls.txt --post-pipeline --json
+   ```
+2. **External CLI resolver plugin** — configure `externalResolvers` in `nwzl.json` (`name`, `executable`, `args` with `{url}`, `urlPrefixes`, `timeoutSeconds`, `env`, `enabled`). Routing order under `defaultSource: "auto"`: longest matching enabled `external` prefix → built-in `pikpak` → fallback `direct`.
+   - Security: `ProcessStartInfo.ArgumentList` only (no shell interpolation), timeout tree-kill, redacted error messages.
+   - Stdout contract (exit `0`): single JSON object `{"url","fileName","size","supportsRange","headers"}`.
+   - Known limits: `headers` are validated/preserved but **not yet forwarded per-request by `HttpBlockFetcher`** (use a local proxy if cookies/Referer are mandatory); chunked resume currently requires HTTP `Range`.
+
+See [docs/SOURCES.md](docs/SOURCES.md) for the full contract and license boundary.
 
 ### C. Safe Media Maintenance (Titles, HEVC Repair, Dedupe, Manifest)
 ```text

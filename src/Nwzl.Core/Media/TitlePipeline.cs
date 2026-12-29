@@ -999,16 +999,18 @@ public static class TitlePipeline
             });
         }
 
-        var bodyObj = new
+        var bodyObj = new Dictionary<string, object?>
         {
-            model = cfg.Model,
-            temperature = cfg.Temperature,
-            messages = new object[]
+            ["model"] = cfg.Model,
+            ["temperature"] = cfg.Temperature,
+            ["messages"] = new object[]
             {
                 new { role = "system", content = systemPrompt },
                 new { role = "user", content = userContent },
             },
         };
+        if (!string.IsNullOrWhiteSpace(cfg.ReasoningEffort))
+            bodyObj["reasoning_effort"] = cfg.ReasoningEffort.Trim();
         string jsonBody = JsonSerializer.Serialize(bodyObj, new JsonSerializerOptions
         {
             Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,

@@ -4,159 +4,198 @@
 
 # 拿我纸来 · `pass-the-paper` (`nwzl`)
 
-### **电脑后台静音狂囤几个 T，半夜躺床上手机一扫二维码直接开冲**
-
-*白话版：把各路网盘直链和分享拖下来、指纹去重、AI 看图改名打标、一键修好播不了的 HEVC、挂载字幕，铺成带预览、手势、A-B 循环、口令锁和**桌面伪装+一键打码**的私人局域网影院。*  
-*技术版：单一 `.NET 10` 解决方案 · Win/Linux/Docker · 零 Python/PS · 零外部 NuGet · `IDownloadSource` 多源扩展 · Kestrel HTTPS/PWA · Agent-First `--json` 契约 · **MITNC-1.1**。*
+### **电脑后台静音狂囤几个 T，半夜躺床上手机一扫二维码直接开看**
 
 [![.NET 10](https://img.shields.io/badge/.NET-10.0-512BD4?style=for-the-badge&logo=dotnet&logoColor=white)](https://dotnet.microsoft.com/)
-[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1%20(No%20Capture)-f43f5e?style=for-the-badge)](LICENSE)
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-f43f5e?style=for-the-badge)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20Docker-0ea5e9?style=for-the-badge)](scripts/install.sh)
 [![Agent-First](https://img.shields.io/badge/Agent--First-JSON%20v1.0-f59e0b?style=for-the-badge)](AGENTS.md)
-[![Zero Python](https://img.shields.io/badge/Runtime-Zero%20Python%20%2F%20PS-10b981?style=for-the-badge)](docs/ARCHITECTURE.md)
 [![CI](https://img.shields.io/badge/CI-Win%20%26%20Linux-6366f1?style=for-the-badge)](.github/workflows/ci.yml)
 
 **中文** | [English](README.en.md)
 
 </div>
 
-```text
-╔══════════════════════════════════════════════════════════════════════════════╗
-║   ____   _    ____ ____    _____ _   _ _____   ____   _    ____  _____ ____  ║
-║  |  _ \ / \  / ___/ ___|  |_   _| | | | ____| |  _ \ / \  |  _ \| ____|  _ \ ║
-║  | |_) / _ \ \___ \___ \    | | | |_| |  _|   | |_) / _ \ | |_) |  _| | |_) |║
-║  |  __/ ___ \ ___) |__) |   | | |  _  | |___  |  __/ ___ \|  __/| |___|  _ < ║
-║  |_| /_/   \_\____/____/    |_| |_| |_|_____| |_| /_/   \_\_|   |_____|_| \_\║
-║                                                                              ║
-║   多源拉满宽带   ──▶   AI 挑帧改名+去重修编码   ──▶   扫码秒开+伪装防社死     ║
-╚══════════════════════════════════════════════════════════════════════════════╝
-```
+> **先叠甲**：仓库里**没有资源、没有链接、没有账号、没有代理**。只卖铲子，不带货。
 
 ---
 
-## `v1.1.0` 有多离谱？
+## 这是干嘛的？（人话版）
 
-> **先叠甲**：仓库里**没有一片资源、没有一条链接、没有一个号、没有一根梯子**。只卖铲子，不带货。  
-> **再玩个大的**：本项目协议已切到 2026 年底爆火的 **[MITNC-1.1](LICENSE)（MIT + No Capture，非 OSI 开源，属于源码可用 Source-Available）**——**`NC` 不是“禁止商用”！** 个人、正常公司随便用、随便改、随便二开商用（含你把代码丢给 AI 助手做临时会话推理），唯独拒绝给“拿公共知识喂闭源大模型还搞不对称封锁”的被排除主体白嫖。
+把你囤在电脑或 NAS 里的视频，一条龙搞定：**多路下载 → 自动去重 → AI 看画面把乱码改成正经标题 → 修好播不了的视频 → 躺床上手机扫码直连看**。
 
-### 装上 `nwzl v1.1.0` 之后你能干嘛：
-1. **电脑/NAS 当闷声发财的囤货机**——Windows、Linux（`x64`/`arm64`）、Docker 全支持；多路代理隧道分片并发、断流续传、登录炸了立刻刹停、`--stop-on-quota` 烧干日配额准时退 `4`（枚举名已修正为 `QuotaExhausted`）。
-2. **`IDownloadSource` 多源扩展（不造第二个轮子）**——内置 `pikpak` + `direct`（直接吃 [云析 YunX-Desktop](https://github.com/tidain/YunX-Desktop) / OpenList / AList 导出的直链）+ `external`（无 Shell 拼接的通用外部解析器 JSON 协议）。**零 AGPL 代码污染，多网盘扩展权全归你。** 见 [docs/SOURCES.md](docs/SOURCES.md)。
-3. **AI 把乱码盲盒拆明白，还不脏文件名**——`ffmpeg` 灰度运动评分挑字幕关键帧丢给视觉模型（云端或本地 Ollama/vLLM），顺带可选生成 **AI 多维标签** 写进 `manifest.json` 供首页芯片筛选；坏 1 条跳 1 条，`--dry-run` 默认一分钱 token 不烧。
-4. **治好强迫症与黑屏转圈**——`nwzl dedupe` 靠纯字节指纹 + 全量 SHA-256 揪出真重复件，**只移回收目录带 `dedupe-log.json` 撤回账本，绝不硬删**；`nwzl transcode` 专治 HEVC/老编码浏览器黑屏（先临时编码、`ffprobe` 校验通过才原子切换，`--replace` 留 `.bak`）。
-5. **躺床上手机一扫直接开冲，防社死拉满**：
-   - `nwzl serve --allow-lan` 终端直接吐出 **纯字符二维码**，手机扫一下就进，不用手敲 `192.168.x.x:8080`。
-   - **PWA 桌面伪装**（`calculator` / `notes` / `reader` 图标和标题）+ 顶栏 **一键隐私模糊** + 可选 **`--pin` 口令锁**（`NWZL_SERVER_PIN`，常量时间比对 + 防爆破限流 `429` + `HttpOnly` 签名 Cookie）。
-   - **手机真手势**：左右双击 `±10s`、长按 `2×` 倍速、左半屏划亮度、右半屏划音量。
-   - **播放器进阶**：**外挂 `.vtt` / `.srt` 字幕自动挂载**（`.srt` 服务端实时转 WebVTT）、**A-B 循环**、**高光书签**（全留手机浏览器 `localStorage`）、`未看` / `4K` / `HEVC` / AI 标签筛选芯片。
+不用折腾远程桌面，没有会员弹窗，不用在手机上装 App，也不用对着一堆 `20250918(3).mp4` 开盲盒。
 
 ---
 
-## 一行安装 / Docker 部署
+## 外挂网盘，各家通吃（不重复造轮子）
 
-### Windows (PowerShell 5.1+)
+很多网盘解析器已经做得很好了，我们没必要重写一遍，也方便你自由换工具：
+
+- **自带能力**：开箱支持 **PikPak 分享** 和 **任意 HTTP/HTTPS 直链**。
+- **其他网盘（夸克、百度、115、123、迅雷、UC 等）**：直接搭配 **[云析 YunX-Desktop](https://github.com/tidain/YunX-Desktop)** 或 **OpenList / AList** 等独立工具使用：
+  1. **最省事（导出直链）**：在云析 / OpenList 里解析出下载链接，一行一条放进 `urls.txt`，交给 `nwzl` 后台全自动下完、整理好、挂进手机影院。
+  2. **更省心（挂插件自动调）**：在配置里填一个本地小脚本或命令，遇到对应网盘域名时，`nwzl` 自动调用它拿直链并开下。
+
+> 第三方解析工具与本仓库完全独立，请自行安装并遵守对方协议。
+
+---
+
+## 几个顺手的小巧思
+
+- **终端直接吐二维码**：敲一行开服命令，黑框框里直接出二维码，手机一扫就进，不用手抄 IP 和端口。
+- **防社死全套**：添加到手机桌面可伪装成 **计算器 / 笔记 / 阅读**；顶栏一键模糊打码；还能加一层 **密码锁**。
+- **改名不丢期号、不砍尾巴**：自动保留 `第NN期 / 番外 / 预告` 等前缀，而且前缀**不占标题字数额度**；还能按目录名+期号/日期模板给没前缀的原始文件自动补前缀。
+- **AI 帮你认片，但不污染文件名**：看抽帧帮你起好名字，可选额外生成标签放进网页筛选栏，文件名保持干净。
+- **去重绝不手滑硬删**：按文件内容抓出真重复，**只移进 `.nwzl_trash/` 回收文件夹**并附带撤回清单，放心大胆扫。
+- **黑屏老格式一键修好**：专治手机浏览器放不了的编码，先试转校验通过再替换，还自动留一份 `.bak` 原文件备份。
+- **手机真手势 + 高光书签**：左右双击快进/快退 10 秒、长按 2 倍速、左滑亮度右滑音量、A-B 循环、书签记录，全部存在你自己手机里。
+- **外挂字幕自动挂上**：同目录放 `.vtt` 或 `.srt` 就自动识别，`.srt` 打开时顺手帮你转好。
+- **防重复下载**：已经改过名的文件有账本记录，下次重跑不会傻傻再下一遍。
+
+---
+
+## 一行安装 & 三分钟开用
+
+### 安装
+
+**Windows（PowerShell）**
 ```powershell
 irm https://raw.githubusercontent.com/Yabuki0707/pass-the-paper/main/scripts/install.ps1 | iex
 ```
-### Linux (`x86_64` / `arm64`)
+
+**Linux（`x86_64` / `arm64`）**
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Yabuki0707/pass-the-paper/main/scripts/install.sh | sh
 ```
-> 两个安装脚本均会自动下载 `SHA256SUMS.txt` 并严格校验哈希，校验不过直接拒装。
 
-### Docker / NAS（24 小时静音挂机）
+**Docker / NAS 挂机**
 ```sh
 cp docker-compose.yml local-compose.yml
-# 挂载 ./local:/data，环境变量传 NWZL_SERVER_PIN / NWZL_LLM_API_KEY
 docker compose -f local-compose.yml up -d
 ```
 
-### 从源码编译
-```powershell
-git clone https://github.com/Yabuki0707/pass-the-paper.git
-cd pass-the-paper
-dotnet build NaWoZhiLai.slnx -c Release
-```
-
----
-
-## 三分钟点火（Copy & Run）
+### 开用
 
 ```powershell
+# 1. 初始化配置并做一次离线体检
 nwzl init --dir .\local
 nwzl doctor --config .\local\nwzl.json --offline
 
-# 路线 1：PikPak 分享一条龙（下载 -> 归档 -> AI 改名/打标 -> 清单/字幕/雪碧图）
-nwzl pipeline --config .\local\nwzl.json
-
-# 路线 2：吃云析 / OpenList 导出的直链列表
+# 2A. 路线 A：直接吃云析 / OpenList 导出的直链列表
 nwzl sources resolve --config .\local\nwzl.json --file .\local\urls.txt
 nwzl run --config .\local\nwzl.json --from-file .\local\urls.txt --post-pipeline
 
-# 整理体检（均默认 dry-run，不乱动盘！）
-nwzl dedupe --config .\local\nwzl.json                     # 加 --move-to-trash 移进回收目录
-nwzl transcode --config .\local\nwzl.json                  # 加 --apply 转浏览器秒播 H.264
+# 2B. 路线 B：PikPak 分享一条龙（下载 -> 归档 -> AI 改名 -> 生成影院索引）
+nwzl pipeline --config .\local\nwzl.json
 
-# 关门开手机！带口令锁 + 笔记伪装 + 终端二维码
-$env:NWZL_SERVER_PIN = "你的口令"
+# 3. 安全整理（默认只出预览报告，不乱动盘）
+nwzl dedupe --config .\local\nwzl.json          # 确认后加 --move-to-trash 移入回收目录
+nwzl transcode --config .\local\nwzl.json       # 确认后加 --apply 转成手机秒播格式
+
+# 4. 关门躺床：带密码锁 + 笔记伪装 + 扫码开看
+$env:NWZL_SERVER_PIN = "你的密码"
 nwzl serve --config .\local\nwzl.json --host 0.0.0.0 --port 8080 --allow-lan --pwa-disguise notes
 ```
 
 ---
 
-## 硬核底牌（给技术佬看）
+<details>
+<summary><h2>🔧 技术与 AI Agent 专区（点击展开）</h2></summary>
+
+*以下内容面向开发者、折腾党与 AI Agent。单 `.NET 10` 解决方案 · 零 Python/PS · 零外部 NuGet · Windows / Linux / Docker。*
+
+### 架构总览
 
 ```mermaid
 flowchart LR
     S["IDownloadSource (pikpak / direct / external)"] --> B["Multi-Lane Engine (usque + Account Pool)"]
     B --> C["Resumable Chunks (.dlstate.json)"]
     C --> D["Archive + Dedupe (SHA-256 Trash) + Transcode (H.264)"]
-    D --> E["TitlePipeline (Motion Scan + Vision LLM + Tags)"]
-    E --> F["ManifestBuilder (long + Subtitles + Single-Pass Tile)"]
-    F --> G["Kestrel HTTPS / PWA / PIN / SRT->VTT / QR"]
+    D --> E["TitlePipeline (Motion Scan + Vision LLM + Tags + PrefixFormat)"]
+    E --> F["ManifestBuilder (Subtitles + Single-Pass Sprite)"]
+    F --> G["Kestrel HTTPS / PWA / PIN / SRT->VTT / ASCII QR"]
     G --> H["Mobile Gestures + A-B Loop + Privacy Blur"]
 ```
 
-| 命令 | 干了什么硬活 | 安全 / 工程指标 |
+### 外挂网盘解析桥接（`IDownloadSource` & `externalResolvers`）
+
+详情见 [docs/SOURCES.md](docs/SOURCES.md)。
+
+- **路由优先级**（`defaultSource: "auto"`）：最长匹配已启用 `externalResolvers.urlPrefixes` → 内置 `pikpak` → 兜底 `direct` HTTP(S)。
+- **外部解析器配置示例**（`nwzl.json`）：
+  ```json
+  {
+    "defaultSource": "auto",
+    "externalResolvers": [
+      {
+        "name": "my-resolver",
+        "executable": "python",
+        "args": ["C:\\path\\to\\resolver.py", "{url}"],
+        "urlPrefixes": ["https://pan.example.com/"],
+        "timeoutSeconds": 30,
+        "env": {},
+        "enabled": true
+      }
+    ]
+  }
+  ```
+- **stdout JSON 契约**：退出码 `0` 并输出单个 JSON 对象：`{ "url", "fileName", "size", "supportsRange", "headers" }`。
+- **安全约束**：参数严格经 `ProcessStartInfo.ArgumentList` 传递（无 Shell 拼接）；超时强杀进程树；错误消息自动脱敏 `env` 值、查询串与令牌；拒绝非 `http(s)` URL 与 CR/LF header 注入。
+- **当前已知局限**：
+  - 外部解析器返回的自定义 `headers` 已清洗保留，但 `HttpBlockFetcher` 暂未逐请求转发（强制校验 Cookie/Referer 的直链当前需本地代理中转）。
+  - 当前 `FilePipeline` 分片续传要求直链支持 HTTP `Range`。
+
+### 核心命令速查
+
+| 命令 | 职责 | 关键工程特性 |
 |---|---|---|
-| `nwzl run` | `pikpak` 多通道分片下载 OR `--from-file` 多源直链下载 | 重试新建请求、`5xx`/`429` 分家、登录过期熔断、`--stop-on-quota` 退 `4` (`QuotaExhausted`) |
-| `nwzl sources` | `list` / `resolve` 管理 `pikpak` / `direct` / `external` | 无 Shell 拼接（`ArgumentList`）、超时杀进程树、错误自动打码密钥与查询串 |
-| `nwzl lanes` | 探测/重启启用的 `usque` 通道（绝不碰 `direct`） | Windows `netstat` + Linux `ss`/`lsof`/`/proc` 双栈核验进程名防 PID 复用 |
-| `nwzl archive build` | 归档 `skipped_duplicate` 与改名链 | UTF-8 BOM + RFC-4180 转义 CSV |
-| `nwzl title` | 视觉 AI 改名 + 可选非污染文件名标签 | 逐文件隔离 + 原子缓存 + `--dry-run` 默认零消耗 |
-| `nwzl dedupe` | 纯字节指纹 + 全量 SHA-256 去重 | **绝不硬删**，只移 `.nwzl_trash/` + `dedupe-log.json` 可撤回 |
-| `nwzl transcode` | 修复 HEVC/不兼容格式为 H.264/AAC MP4 `faststart` | 临时文件 + `ffprobe` 校验通过才原子切换，`--replace` 留 `.bak` |
-| `nwzl manifest build` | 增量索引、字幕发现、单遍雪碧图、兼容徽章 | 严格检查 `cached.Ok`、摘要标题优先、自动清理过期图片 |
-| `nwzl serve` | Kestrel HTTP/2 HTTPS + PWA 伪装 + `--pin` + `.srt→VTT` + 字符二维码 | 禁未授权 `0.0.0.0`、常量时间 PIN + 防爆破 `429`、严格白名单拦死敏感后缀/穿越/ADS |
+| `nwzl run` | `pikpak` 多通道下载 OR `--from-file` 多源直链下载 | 断流续传、`5xx`/`429` 区分、`4126` 熔断、`--stop-on-quota` 退 `4` (`QuotaExhausted`) |
+| `nwzl sources` | `list` / `resolve` 管理 `pikpak` / `direct` / `external` | `ArgumentList` 零注入、超时杀树、脱敏报错 |
+| `nwzl lanes` | 探测/重启启用的 `usque` 通道（不碰 `direct`） | Windows `netstat` + Linux `ss`/`lsof`/`/proc` 防 PID 复用 |
+| `nwzl archive build` | 归档重复项与 `rename-log.json` 改名链 | UTF-8 BOM + RFC-4180 CSV |
+| `nwzl title` | 视觉 AI 改名 + 可选非污染标签 | `preserveSeriesPrefixes`、`prefixFormat` 模板（兼容 `:00`/`:D2`/`:02d`）、前缀不占 `maxTitleLength` 预算、可选 `reasoningEffort`（如 `low`/`none`） |
+| `nwzl dedupe` | 字节指纹 + 全量 SHA-256 去重 | 默认 dry-run，仅移 `.nwzl_trash/` + `dedupe-log.json` |
+| `nwzl transcode` | 修复 HEVC/不兼容格式为 H.264/AAC MP4 `faststart` | 默认 dry-run，临时编码 + `ffprobe` 校验通过再替换，`--replace` 留 `.bak` |
+| `nwzl manifest build` | 增量索引、字幕发现、单遍雪碧图 | 摘要标题优先、自动清理过期缩略图 |
+| `nwzl serve` | Kestrel HTTP/2 HTTPS + PWA 伪装 + `--pin` + `.srt→VTT` + ASCII QR | 禁未授权 `0.0.0.0`、常量时间 PIN + 防爆破 `429` + 服务端登出撤销 |
 
----
+### 直接交给 AI Agent 操作（Agent-First）
 
-> [!IMPORTANT]
-> ### 懒得敲命令？直接甩给 AI Agent（Agent-First）
-> 所有子命令统一 **`--json`**（`schemaVersion: "1.0"` 标准信封）+ **10 个语义化退出码**（`0/1/2/3/4/5/6/10/11/130`）+ `nwzl schema`。
->
-> ```text
-> 使用仓库 pass-the-paper 的 CLI 工具 nwzl（v1.1.0），先读 AGENTS.md、docs/AGENT_CONTRACT.md 和 docs/SOURCES.md。
-> 全程加 --json 并严格按 exitCode 分支，严禁读取或打印密钥/账号池/证书/PIN，未经我确认别传 --allow-lan / --apply / --move-to-trash / --force / --replace。
-> 先跑 nwzl init --dir ./local --json 和 nwzl doctor --config ./local/nwzl.json --offline --json，把缺的配置和环境变量报给我。
-> ```
+所有命令支持 `--json`（`schemaVersion: "1.0"`）与 10 个语义退出码（`0/1/2/3/4/5/6/10/11/130`），可用 `nwzl schema` 动态查契约。
 
-**退出码**：`0` 搞定 · `1` 通用报错 · `2` 实例锁占用 · `3` 登录过期（立刻停） · `4` 配额烧干（`QuotaExhausted`） · `5` 大部成功少量翻车 · `6` 网络/解析全挂 · `10` 参数/安全策略拒绝 · `11` 缺外部工具 · `130` 礼貌中断。
+```text
+使用 pass-the-paper 的 CLI 工具 nwzl，先读 AGENTS.md、docs/AGENT_CONTRACT.md 和 docs/SOURCES.md。
+全程加 --json 并严格按 exitCode 分支，严禁读取或打印密钥/账号池/证书/PIN，未经我确认别传 --allow-lan / --apply / --move-to-trash / --force / --replace。
+先跑 nwzl init --dir ./local --json 和 nwzl doctor --config ./local/nwzl.json --offline --json，把缺的配置和环境变量报给我。
+```
 
 **环境变量**：`NWZL_API_PROXY` · `NWZL_LLM_API_KEY` · `NWZL_LLM_BASE_URL` · `NWZL_LLM_MODEL` · `NWZL_SERVER_PFX_PASSWORD` · `NWZL_SERVER_PIN` · `NWZL_FFMPEG_DIR`。
 
----
+### 从源码编译
 
-## 坦白局：测过啥、没测啥
+```powershell
+git clone https://github.com/Yabuki0707/pass-the-paper.git
+cd pass-the-paper
+dotnet build NaWoZhiLai.slnx -c Release
+dotnet test NaWoZhiLai.slnx -c Release
+```
 
-- **已在本机与 CI 实测**：`.NET 10 Release` 编译、单元测试、`win-latest` + `ubuntu-latest` 双平台 CI 矩阵、独立 QA 黑盒验收（二维码真实解码检查、PIN 门禁防爆破、`.srt→VTT`、字幕穿越拦截、`dedupe` / `transcode`、`IDownloadSource` 直链与外部命令桥接）。
-- **离线没法替你验真**：真实 PikPak 线上 `4126` 轮换、20G 日配额截断、多路真 `usque` 隧道吞吐、真 Chrome LevelDB 活态同步、外部视觉模型出词质量、手机端自签 HTTPS 证书信任、真实云析桌面端导出链路的长期稳定性。
+### 测试边界（诚实声明）
 
----
+- **已验证**：`.NET 10 Release` 编译、273 项单元测试、`windows-latest` + `ubuntu-latest` CI 矩阵、离线黑盒验收（二维码真实解码、PIN 防爆破、登出吊销、`.srt→VTT`、穿越拦截、`dedupe`/`transcode`/`IDownloadSource`）。
+- **离线无法代验**：真实 PikPak `4126` 轮换与 20G 配额截断、多路真 `usque` 吞吐、真 Chrome LevelDB 活态同步、外部视觉模型出词质量、手机端自签 HTTPS 信任、第三方解析工具长期稳定性。
 
-## 传送门 & 协议
+### 详细文档
 
 [AGENTS.md](AGENTS.md) · [docs/SOURCES.md](docs/SOURCES.md) · [docs/AGENT_CONTRACT.md](docs/AGENT_CONTRACT.md) · [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · [docs/SECURITY.md](docs/SECURITY.md) · [docs/MIGRATION.md](docs/MIGRATION.md)
 
-只卖铲子，不带货。本仓库不包含任何媒体内容、分享链接、账号、代理或提示词；外部解析器（如云析/OpenList）须自行独立安装并遵守其各自协议。  
-本仓库采用 **[MITNC-1.1（MIT + No Capture License，源码可用 / 非 OSI 开源）](LICENSE)**（`SPDX-License-Identifier: LicenseRef-MITNC-1.1`，协议文本源自 [the-shop/mitnc](https://github.com/the-shop/mitnc)）。`NC` 意为 **No Capture**（非禁止商用）——非排除主体可自由使用、修改与商用。
+</details>
+
+---
+
+<div align="center">
+
+源码可用协议 **[MITNC-1.1](LICENSE)**（非 OSI 开源，条款见 [LICENSE](LICENSE)）· 外部解析工具须独立安装并遵守其各自协议。
+
+</div>

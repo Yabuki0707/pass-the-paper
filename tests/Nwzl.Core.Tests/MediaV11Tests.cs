@@ -805,4 +805,69 @@ public sealed class MediaV11Tests : IDisposable
             Assert.Equal(expectedNewRel, actual.ProposedRelativePath);
         }
     }
+
+    [Theory]
+    [InlineData("low", "low")]
+    [InlineData("  none  ", "none")]
+    [InlineData(null, null)]
+    [InlineData("   ", null)]
+    public async Task TitlePipeline_ReasoningEffort_IncludedOnlyWhenNonBlank(string? configured, string? expectedSent)
+    {
+        string lib = SubPath("lib");
+        string stateDir = SubPath("state", "titles");
+        string summariesFile = SubPath("data", "summaries.json");
+        WriteFileBytes(SubPath("lib", "Docs", "01.mp4"), Encoding.UTF8.GetBytes($"reasoning-test-{configured ?? "null"}"));
+
+        var handler = new FakeHttpHandler();
+        handler.Enqueue(200, JsonSerializer.Serialize(new
+        {
+            choices = new[]
+            {
+                new
+                {
+                    message = new
+                    {
+                        reasoning_content = "internal thought ignored by parser",
+                        content = JsonSerializer.Serialize(new
+                        {
+                            title = "Sample Title",
+                            summary = "Sample summary.",
+                            evidence = new[] { "frame" },
+                        }),
+                    },
+                },
+            },
+        }));
+
+        using var client = new HttpClient(handler);
+        var res = await TitlePipeline.RunAsync(new TitlePipelineOptions
+        {
+            Config = new TitlePipelineConfig
+            {
+                BaseUrl = "https://api.example.test/v1",
+                Model = "vision-test",
+                ApiKey = "k",
+                ReasoningEffort = configured,
+            },
+            LibraryRoot = lib,
+            StateDir = stateDir,
+            RenameLogFile = SubPath("state", "rename-log.json"),
+            SummariesFile = summariesFile,
+            HttpClient = client,
+            ContactSheetBuilder = (_, _, _) => Task.FromResult<IReadOnlyList<byte[]>>(new[] { new byte[] { 0xFF, 0xD8, 0xFF, 0xD9 } }),
+        });
+
+        Assert.Equal(1, res.Succeeded);
+        using var reqDoc = JsonDocument.Parse(handler.Requests[0].Body!);
+        bool hasField = reqDoc.RootElement.TryGetProperty("reasoning_effort", out var effortEl);
+        if (expectedSent is null)
+        {
+            Assert.False(hasField);
+        }
+        else
+        {
+            Assert.True(hasField);
+            Assert.Equal(expectedSent, effortEl.GetString());
+        }
+    }
 }
