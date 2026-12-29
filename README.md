@@ -55,47 +55,22 @@
 
 ---
 
-## 一行安装 & 三分钟开用
+## 怎么用？把下面这段丢给你的大肥鱼，然后躺着
 
-### 安装
+不管你养的是 **大肥鱼（DeepSeek）**、**龙虾（OpenClaw）**，还是其他任何能跑命令的 **AI Agent**，直接复制这段话发给它就行：
 
-**Windows（PowerShell）**
-```powershell
-irm https://raw.githubusercontent.com/Yabuki0707/pass-the-paper/main/scripts/install.ps1 | iex
-```
+```text
+帮我把 pass-the-paper（nwzl）装好并跑起来：
+https://github.com/Yabuki0707/pass-the-paper
 
-**Linux（`x86_64` / `arm64`）**
-```sh
-curl -fsSL https://raw.githubusercontent.com/Yabuki0707/pass-the-paper/main/scripts/install.sh | sh
-```
+先读仓库里的 AGENTS.md、docs/AGENT_CONTRACT.md 和 docs/SOURCES.md。
+全程加 --json 按 exitCode 判断；别读别打印我的密钥、账号池、证书或 PIN；
+需要开局域网（--allow-lan）、动盘改名/移垃圾/转码（--apply / --move-to-trash / --replace）之前先问我确认。
 
-**Docker / NAS 挂机**
-```sh
-cp docker-compose.yml local-compose.yml
-docker compose -f local-compose.yml up -d
-```
-
-### 开用
-
-```powershell
-# 1. 初始化配置并做一次离线体检
-nwzl init --dir .\local
-nwzl doctor --config .\local\nwzl.json --offline
-
-# 2A. 路线 A：直接吃云析 / OpenList 导出的直链列表
-nwzl sources resolve --config .\local\nwzl.json --file .\local\urls.txt
-nwzl run --config .\local\nwzl.json --from-file .\local\urls.txt --post-pipeline
-
-# 2B. 路线 B：PikPak 分享一条龙（下载 -> 归档 -> AI 改名 -> 生成影院索引）
-nwzl pipeline --config .\local\nwzl.json
-
-# 3. 安全整理（默认只出预览报告，不乱动盘）
-nwzl dedupe --config .\local\nwzl.json          # 确认后加 --move-to-trash 移入回收目录
-nwzl transcode --config .\local\nwzl.json       # 确认后加 --apply 转成手机秒播格式
-
-# 4. 关门躺床：带密码锁 + 笔记伪装 + 扫码开看
-$env:NWZL_SERVER_PIN = "你的密码"
-nwzl serve --config .\local\nwzl.json --host 0.0.0.0 --port 8080 --allow-lan --pwa-disguise notes
+帮我：
+1. 安装 nwzl，初始化到 ./local 并做一次离线体检，把缺的配置或环境变量报给我；
+2. 等我把分享链接或云析/OpenList 导出的直链丢给你后，下载并整理进手机影院；
+3. 我确认后开服，带密码锁和伪装标题，把二维码留给我扫码躺床看。
 ```
 
 ---
@@ -103,7 +78,7 @@ nwzl serve --config .\local\nwzl.json --host 0.0.0.0 --port 8080 --allow-lan --p
 <details>
 <summary><h2>🔧 技术与 AI Agent 专区（点击展开）</h2></summary>
 
-*以下内容面向开发者、折腾党与 AI Agent。单 `.NET 10` 解决方案 · 零 Python/PS · 零外部 NuGet · Windows / Linux / Docker。*
+*以下内容面向开发者与 AI Agent。单 `.NET 10` 解决方案 · 零 Python/PS · 零外部 NuGet · Windows / Linux / Docker。*
 
 ### 架构总览
 
@@ -160,17 +135,46 @@ flowchart LR
 | `nwzl manifest build` | 增量索引、字幕发现、单遍雪碧图 | 摘要标题优先、自动清理过期缩略图 |
 | `nwzl serve` | Kestrel HTTP/2 HTTPS + PWA 伪装 + `--pin` + `.srt→VTT` + ASCII QR | 禁未授权 `0.0.0.0`、常量时间 PIN + 防爆破 `429` + 服务端登出撤销 |
 
-### 直接交给 AI Agent 操作（Agent-First）
+### 安装与手动运行（备查）
 
-所有命令支持 `--json`（`schemaVersion: "1.0"`）与 10 个语义退出码（`0/1/2/3/4/5/6/10/11/130`），可用 `nwzl schema` 动态查契约。
-
-```text
-使用 pass-the-paper 的 CLI 工具 nwzl，先读 AGENTS.md、docs/AGENT_CONTRACT.md 和 docs/SOURCES.md。
-全程加 --json 并严格按 exitCode 分支，严禁读取或打印密钥/账号池/证书/PIN，未经我确认别传 --allow-lan / --apply / --move-to-trash / --force / --replace。
-先跑 nwzl init --dir ./local --json 和 nwzl doctor --config ./local/nwzl.json --offline --json，把缺的配置和环境变量报给我。
+**Windows（PowerShell）**
+```powershell
+irm https://raw.githubusercontent.com/Yabuki0707/pass-the-paper/main/scripts/install.ps1 | iex
 ```
 
-**环境变量**：`NWZL_API_PROXY` · `NWZL_LLM_API_KEY` · `NWZL_LLM_BASE_URL` · `NWZL_LLM_MODEL` · `NWZL_SERVER_PFX_PASSWORD` · `NWZL_SERVER_PIN` · `NWZL_FFMPEG_DIR`。
+**Linux（`x86_64` / `arm64`）**
+```sh
+curl -fsSL https://raw.githubusercontent.com/Yabuki0707/pass-the-paper/main/scripts/install.sh | sh
+```
+
+**Docker / NAS 挂机**
+```sh
+cp docker-compose.yml local-compose.yml
+docker compose -f local-compose.yml up -d
+```
+
+**典型调用链**
+```powershell
+nwzl init --dir .\local
+nwzl doctor --config .\local\nwzl.json --offline
+
+# 路线 A：直接吃云析 / OpenList 导出的直链列表
+nwzl sources resolve --config .\local\nwzl.json --file .\local\urls.txt
+nwzl run --config .\local\nwzl.json --from-file .\local\urls.txt --post-pipeline
+
+# 路线 B：PikPak 分享一条龙（下载 -> 归档 -> AI 改名 -> 生成影院索引）
+nwzl pipeline --config .\local\nwzl.json
+
+# 安全整理（默认 dry-run）
+nwzl dedupe --config .\local\nwzl.json          # 确认后加 --move-to-trash
+nwzl transcode --config .\local\nwzl.json       # 确认后加 --apply
+
+# 局域网开服（带密码锁 + 伪装 + 二维码）
+$env:NWZL_SERVER_PIN = "你的密码"
+nwzl serve --config .\local\nwzl.json --host 0.0.0.0 --port 8080 --allow-lan --pwa-disguise notes
+```
+
+**契约与环境变量**：所有命令支持 `--json`（`schemaVersion: "1.0"`）与 10 个语义退出码（`0/1/2/3/4/5/6/10/11/130`），可用 `nwzl schema` 动态查契约。环境变量：`NWZL_API_PROXY` · `NWZL_LLM_API_KEY` · `NWZL_LLM_BASE_URL` · `NWZL_LLM_MODEL` · `NWZL_SERVER_PFX_PASSWORD` · `NWZL_SERVER_PIN` · `NWZL_FFMPEG_DIR`。
 
 ### 从源码编译
 
@@ -183,7 +187,7 @@ dotnet test NaWoZhiLai.slnx -c Release
 
 ### 测试边界（诚实声明）
 
-- **已验证**：`.NET 10 Release` 编译、273 项单元测试、`windows-latest` + `ubuntu-latest` CI 矩阵、离线黑盒验收（二维码真实解码、PIN 防爆破、登出吊销、`.srt→VTT`、穿越拦截、`dedupe`/`transcode`/`IDownloadSource`）。
+- **已验证**：`.NET 10 Release` 编译、275 项单元测试、`windows-latest` + `ubuntu-latest` CI 矩阵、离线黑盒验收（二维码真实解码、PIN 防爆破、登出吊销、`.srt→VTT`、穿越拦截、`dedupe`/`transcode`/`IDownloadSource`）。
 - **离线无法代验**：真实 PikPak `4126` 轮换与 20G 配额截断、多路真 `usque` 吞吐、真 Chrome LevelDB 活态同步、外部视觉模型出词质量、手机端自签 HTTPS 信任、第三方解析工具长期稳定性。
 
 ### 详细文档

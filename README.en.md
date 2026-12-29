@@ -41,7 +41,32 @@ One tool to turn a pile of messy downloads on your PC or NAS into a private phon
 - **Phone gestures & subtitles**: double-tap `±10s`, long-press `2×`, left/right swipe brightness/volume, `localStorage` A-B loop & bookmarks, and sibling `.vtt`/`.srt` (live `.srt → WebVTT`).
 - **Rename-aware resume**: tracks rename chains in `rename-log.json` so re-running downloads never re-fetches renamed files.
 
-## Quick Start
+## How to Use (Paste This to Your AI Agent & Relax)
+
+Whether you run **DeepSeek Harness**, **OpenClaw**, **Claude Code**, or any other **AI Agent** that can run commands, just hand it this prompt:
+
+```text
+Set up and run pass-the-paper (nwzl) for me:
+https://github.com/Yabuki0707/pass-the-paper
+
+First read AGENTS.md, docs/AGENT_CONTRACT.md, and docs/SOURCES.md.
+Always pass --json and branch on exitCode. Never read or print my secrets, account pool, certs, or PIN.
+Ask me before enabling --allow-lan or running mutating flags (--apply / --move-to-trash / --replace).
+
+Please:
+1. Install nwzl, initialize ./local, run an offline doctor check, and report any missing config or env vars;
+2. Once I give you share links or direct URLs from YunX/OpenList, download and organize them into the library;
+3. After I confirm, start the server with a PIN lock and disguise preset so I can scan the QR code on my phone.
+```
+
+---
+
+<details>
+<summary><h2>Technical & AI Agent Zone (Expand)</h2></summary>
+
+Single `.NET 10` solution · zero Python/PS · zero external NuGet · Windows / Linux / Docker.
+
+### Install & Manual CLI (Reference)
 
 ```powershell
 # Windows (PowerShell 5.1+)
@@ -69,13 +94,6 @@ nwzl transcode --config .\local\nwzl.json        # add --apply to encode
 $env:NWZL_SERVER_PIN = "your-pin"
 nwzl serve --config .\local\nwzl.json --host 0.0.0.0 --port 8080 --allow-lan --pwa-disguise notes
 ```
-
----
-
-<details>
-<summary><h2>Technical & AI Agent Zone (Expand)</h2></summary>
-
-Single `.NET 10` solution · zero Python/PS · zero external NuGet · Windows / Linux / Docker.
 
 - **External resolver contract (`IDownloadSource`)**: `externalResolvers` are routed ahead of built-in `pikpak` and `direct`, executed via `ProcessStartInfo.ArgumentList` (no shell interpolation), timeout tree-kill, redacted error messages, and stdout JSON `{ "url", "fileName", "size", "supportsRange", "headers" }`.
   - *Known limitations*: per-request `headers` forwarding in `HttpBlockFetcher` is planned (use a local proxy if cookies/headers are required), and chunked resume requires HTTP `Range`.

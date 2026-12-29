@@ -870,4 +870,114 @@ public sealed class MediaV11Tests : IDisposable
             Assert.Equal(expectedSent, effortEl.GetString());
         }
     }
+
+    [Fact]
+    public async Task TitlePipeline_DuplicateSiblings_DoNotSwapRolesOrTruncateTitleOnReRun()
+    {
+        string lib = SubPath("lib");
+        string stateDir = SubPath("state", "titles");
+        Directory.CreateDirectory(stateDir);
+
+        // Exact 40-char title: adding " (dup)" must NOT truncate the title body,
+        // and re-running after apply must NOT swap primary <-> (dup) even though ' ' (0x20) < '.' (0x2E).
+        string title40 = new string('云', 39) + "！";
+        Assert.Equal(40, title40.Length);
+
+        byte[] content = Encoding.UTF8.GetBytes("dup-churn-same-content-payload");
+        string rawLater = WriteFileBytes(SubPath("lib", "Docs", "z_older.mp4"), content);
+        string rawEarlier = WriteFileBytes(SubPath("lib", "Docs", "a_newer.mp4"), content);
+        File.SetLastWriteTimeUtc(rawLater, new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+        File.SetLastWriteTimeUtc(rawEarlier, new DateTime(2026, 1, 2, 0, 0, 0, DateTimeKind.Utc));
+
+        string key = ContentFingerprint.ComputeContentKey(rawLater).Key;
+        File.WriteAllText(Path.Combine(stateDir, $"{key}.json"), JsonSerializer.Serialize(new
+        {
+            contentKey = key,
+            status = "ok",
+            title = title40,
+            summary = "s",
+            promptVersion = 1,
+        }));
+
+        var opts = new TitlePipelineOptions
+        {
+            Config = new TitlePipelineConfig { MaxTitleLength = 40 },
+            LibraryRoot = lib,
+            StateDir = stateDir,
+            RenameLogFile = SubPath("state", "rename-log.json"),
+            SummariesFile = SubPath("data", "summaries.json"),
+            ApplyOnly = true,
+            DryRun = false,
+        };
+
+        var applyRes = await TitlePipeline.RunAsync(opts);
+        Assert.Equal(2, applyRes.Renamed);
+        Assert.Equal(0, applyRes.Pending);
+
+        string expectedPrimary = SubPath("lib", "Docs", $"{title40}.mp4");
+        string expectedDup = SubPath("lib", "Docs", $"{title40} (dup).mp4");
+        Assert.True(File.Exists(expectedPrimary));
+        Assert.True(File.Exists(expectedDup));
+        // Oldest mtime ("z_older.mp4") became primary despite sorting after "a_newer.mp4".
+        Assert.Equal(new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc), File.GetLastWriteTimeUtc(expectedPrimary));
+        Assert.Equal(new DateTime(2026, 1, 2, 0, 0, 0, DateTimeKind.Utc), File.GetLastWriteTimeUtc(expectedDup));
+
+        // Second dry-run must settle at 0 items and 0 pending (no role swap churn).
+        opts.DryRun = true;
+        var dryRes1 = await TitlePipeline.RunAsync(opts);
+        Assert.Empty(dryRes1.DryRunItems);
+        Assert.Equal(0, dryRes1.Pending);
+        Assert.Equal(2, dryRes1.Scanned);
+        Assert.Equal(1, dryRes1.Cached);
+
+        // Even if the existing "(dup)" file happens to have an earlier mtime, it must remain "(dup)" with 0 churn.
+        File.SetLastWriteTimeUtc(expectedDup, new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+        var dryRes2 = await TitlePipeline.RunAsync(opts);
+        Assert.Empty(dryRes2.DryRunItems);
+        Assert.Equal(0, dryRes2.Pending);
+    }
+
+    [Fact]
+    public async Task TitlePipeline_PendingCountsUniqueUncachedKeysNotFileMinusCached()
+    {
+        string lib = SubPath("lib");
+        string stateDir = SubPath("state", "titles");
+        Directory.CreateDirectory(stateDir);
+
+        // 4 files, 2 unique ContentKeys:
+        // - keyA (2 duplicate files) is cached
+        // - keyB (2 duplicate files) is uncached
+        byte[] contentA = Encoding.UTF8.GetBytes("pending-count-group-a");
+        byte[] contentB = Encoding.UTF8.GetBytes("pending-count-group-b");
+        string a1 = WriteFileBytes(SubPath("lib", "Docs", "a1.mp4"), contentA);
+        WriteFileBytes(SubPath("lib", "Docs", "a2.mp4"), contentA);
+        WriteFileBytes(SubPath("lib", "Docs", "b1.mp4"), contentB);
+        WriteFileBytes(SubPath("lib", "Docs", "b2.mp4"), contentB);
+
+        string keyA = ContentFingerprint.ComputeContentKey(a1).Key;
+        File.WriteAllText(Path.Combine(stateDir, $"{keyA}.json"), JsonSerializer.Serialize(new
+        {
+            contentKey = keyA,
+            status = "ok",
+            title = "Group A",
+            summary = "s",
+            promptVersion = 1,
+        }));
+
+        var res = await TitlePipeline.RunAsync(new TitlePipelineOptions
+        {
+            Config = new TitlePipelineConfig(),
+            LibraryRoot = lib,
+            StateDir = stateDir,
+            RenameLogFile = SubPath("state", "rename-log.json"),
+            SummariesFile = SubPath("data", "summaries.json"),
+            ApplyOnly = true,
+            DryRun = true,
+        });
+
+        Assert.Equal(4, res.Scanned);
+        Assert.Equal(1, res.Cached);
+        Assert.Equal(0, res.Todo);    // ApplyOnly schedules 0 LLM calls
+        Assert.Equal(1, res.Pending); // Exactly 1 unique uncached key (NOT 4 - 1 = 3)
+    }
 }

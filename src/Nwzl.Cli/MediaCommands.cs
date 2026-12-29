@@ -66,9 +66,9 @@ public static class MediaCommands
             opts.DryRun = true;
             opts.OnlyFilter = cli.GetString("only");
             var status = await TitlePipeline.RunAsync(opts).ConfigureAwait(false);
-            var data = new { status.Scanned, status.Cached, pending = Math.Max(0, status.Scanned - status.Cached), status.SummariesPath, status.Errors };
+            var data = new { status.Scanned, status.Cached, pending = status.Pending, status.SummariesPath, status.Errors };
             if (cli.Json)
-                Program.EmitJson(JsonEnvelope<object>.Success("title status", data, $"scanned={status.Scanned} cached={status.Cached}"), cli.Compact);
+                Program.EmitJson(JsonEnvelope<object>.Success("title status", data, $"scanned={status.Scanned} cached={status.Cached} pending={data.pending}"), cli.Compact);
             else
                 Console.WriteLine($"title status: scanned={status.Scanned} cached={status.Cached} pending={data.pending}");
             return ExitCodes.Ok;
@@ -98,7 +98,7 @@ public static class MediaCommands
                 llmSkipped = true,
                 preview.Scanned,
                 preview.Cached,
-                wouldProcessWithLlm = Math.Max(0, preview.Scanned - preview.Cached),
+                wouldProcessWithLlm = preview.Pending,
                 preview.DryRunItems,
             };
             if (cli.Json)

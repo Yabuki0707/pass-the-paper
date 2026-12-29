@@ -104,6 +104,7 @@ public sealed class TitlePipelineResult
     public int Scanned { get; init; }
     public int Cached { get; init; }
     public int Todo { get; init; }
+    public int Pending { get; init; }
     public int Succeeded { get; init; }
     public int Failed { get; init; }
     public int Renamed { get; init; }
@@ -328,7 +329,8 @@ public static class TitlePipeline
         }
 
         int cachedCount = seenCachedKeys.Count;
-        int todoCount = options.ApplyOnly ? 0 : todoUnique.Count;
+        int pendingUniqueCount = todoUnique.Count;
+        int todoCount = options.ApplyOnly ? 0 : pendingUniqueCount;
 
         if (!options.ApplyOnly && options.Limit is > 0 && todoUnique.Count > options.Limit.Value)
             todoUnique = todoUnique.Take(options.Limit.Value).ToList();
@@ -594,8 +596,18 @@ public static class TitlePipeline
         var folderExistingNames = new Dictionary<string, HashSet<string>>(GetPathComparer());
         var folderSeenKeys = new Dictionary<string, HashSet<string>>(GetPathComparer());
 
+        string sanitizedDupSuffix = !string.IsNullOrWhiteSpace(options.DuplicateSuffix)
+            ? SanitizeFileNameStem(options.DuplicateSuffix, 24)
+            : "";
+        string dupSuffix = string.IsNullOrEmpty(sanitizedDupSuffix) ? "" : " " + sanitizedDupSuffix;
+
+        // Stable primary selection independent of "(dup)" ASCII sort flipping:
+        // keep already-suffixed files as duplicates, prefer earlier mtime, then stripped stem and path.
         var sortedForRename = candidates
-            .OrderBy(v => v.RelativePath, StringComparer.Ordinal)
+            .OrderBy(v => HasDuplicateSuffix(Path.GetFileNameWithoutExtension(v.FileName), dupSuffix) ? 1 : 0)
+            .ThenBy(v => v.MtimeUnix)
+            .ThenBy(v => StripDuplicateSuffix(Path.GetFileNameWithoutExtension(v.FileName), dupSuffix), StringComparer.Ordinal)
+            .ThenBy(v => v.RelativePath, StringComparer.Ordinal)
             .ToList();
 
         foreach (var video in sortedForRename)
@@ -638,16 +650,15 @@ public static class TitlePipeline
             string stem = Path.GetFileNameWithoutExtension(video.FileName);
             string? resolvedPrefix = ExtractPreservedPrefix(stem, video.Folder, rules, cfg.PreserveSeriesPrefixes);
 
-            string suffix = isDupSibling && !string.IsNullOrWhiteSpace(options.DuplicateSuffix)
-                ? " " + SanitizeFileNameStem(options.DuplicateSuffix, 24)
-                : "";
+            string suffix = isDupSibling ? dupSuffix : "";
 
-            // Prefix and its separating space do not consume maxTitleLength budget.
+            // Prefix, its separating space, and duplicate suffix do not consume maxTitleLength budget.
             int effectiveMaxLen = resolvedPrefix is { Length: > 0 }
                 ? Math.Min(200, resolvedPrefix.Length + 1 + maxTitleLen)
                 : maxTitleLen;
             string finalTitle = ApplyPreservedPrefix(resolvedPrefix, rawTitle, maxTitleLen, effectiveMaxLen);
-            string desiredName = ComposeTargetName(finalTitle, suffix, ext, effectiveMaxLen);
+            int composeMaxLen = Math.Min(200, effectiveMaxLen + suffix.Length);
+            string desiredName = ComposeTargetName(finalTitle, suffix, ext, composeMaxLen);
             if (string.Equals(video.FileName, desiredName, StringComparison.Ordinal))
             {
                 skipped++;
@@ -662,7 +673,9 @@ public static class TitlePipeline
                 int n = 2;
                 while (true)
                 {
-                    string candidateName = ComposeTargetName(finalTitle, $"{suffix}-{n}", ext, effectiveMaxLen);
+                    string collisionSuffix = $"{suffix}-{n}";
+                    int collisionMaxLen = Math.Min(200, effectiveMaxLen + collisionSuffix.Length);
+                    string candidateName = ComposeTargetName(finalTitle, collisionSuffix, ext, collisionMaxLen);
                     if (string.Equals(video.FileName, candidateName, StringComparison.Ordinal))
                     {
                         targetName = candidateName;
@@ -761,6 +774,7 @@ public static class TitlePipeline
             Scanned = scanned.Count,
             Cached = cachedCount,
             Todo = todoCount,
+            Pending = pendingUniqueCount,
             Succeeded = succeeded,
             Failed = failed,
             Renamed = renamed,
@@ -1772,6 +1786,40 @@ public static class TitlePipeline
         {
             return new Dictionary<string, SummaryRecord>(StringComparer.Ordinal);
         }
+    }
+
+    private static bool HasDuplicateSuffix(string stem, string dupSuffix)
+        => !string.IsNullOrEmpty(dupSuffix) && StripDuplicateSuffix(stem, dupSuffix).Length != stem.Length;
+
+    private static string StripDuplicateSuffix(string stem, string dupSuffix)
+    {
+        if (string.IsNullOrEmpty(stem) || string.IsNullOrEmpty(dupSuffix))
+            return stem;
+
+        string candidate = stem;
+        int dashIdx = candidate.LastIndexOf('-');
+        if (dashIdx > 0 && dashIdx < candidate.Length - 1)
+        {
+            bool allDigits = true;
+            for (int i = dashIdx + 1; i < candidate.Length; i++)
+            {
+                if (!char.IsAsciiDigit(candidate[i]))
+                {
+                    allDigits = false;
+                    break;
+                }
+            }
+            if (allDigits)
+                candidate = candidate[..dashIdx];
+        }
+
+        if (candidate.EndsWith(dupSuffix, StringComparison.OrdinalIgnoreCase)
+            && candidate.Length > dupSuffix.Length)
+        {
+            return candidate[..^dupSuffix.Length];
+        }
+
+        return stem;
     }
 
     private static string ComposeTargetName(string baseTitle, string suffix, string ext, int maxTitleLength)
