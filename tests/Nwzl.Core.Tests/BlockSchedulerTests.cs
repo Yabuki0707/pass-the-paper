@@ -308,20 +308,20 @@ public class HttpBlockFetcherTests
     [Fact]
     public async Task Slow_continuous_stream_exceeding_per_read_timeout_succeeds()
     {
-        // 5 chunks * 70ms = 350ms total > 180ms per-read idle timeout; must succeed.
+        // 6 chunks * 120ms = 720ms total > 500ms per-read idle timeout (generous headroom for shared CI runners).
         const int chunkSize = 1024;
-        const int chunkCount = 5;
+        const int chunkCount = 6;
         long total = chunkSize * chunkCount;
         var lane = new Lane(new LaneConfig("slow-ok", "direct", "", null, 1));
         using var fetcher = new HttpBlockFetcher(
             connectTimeout: TimeSpan.FromSeconds(2),
-            readTimeout: TimeSpan.FromMilliseconds(180),
+            readTimeout: TimeSpan.FromMilliseconds(500),
             headersTimeout: TimeSpan.FromSeconds(2),
             handlerFactory: _ => new StubHandler(_ =>
             {
                 var resp = new HttpResponseMessage(HttpStatusCode.PartialContent)
                 {
-                    Content = new StreamContent(new SlowChunkStream(chunkCount, chunkSize, delayMs: 70)),
+                    Content = new StreamContent(new SlowChunkStream(chunkCount, chunkSize, delayMs: 120)),
                 };
                 resp.Content.Headers.ContentRange = new ContentRangeHeaderValue(0, total - 1, total);
                 return resp;
@@ -342,7 +342,7 @@ public class HttpBlockFetcherTests
         var lane = new Lane(new LaneConfig("stalled", "direct", "", null, 1));
         using var fetcher = new HttpBlockFetcher(
             connectTimeout: TimeSpan.FromSeconds(2),
-            readTimeout: TimeSpan.FromMilliseconds(120),
+            readTimeout: TimeSpan.FromMilliseconds(250),
             headersTimeout: TimeSpan.FromSeconds(2),
             handlerFactory: _ => new StubHandler(_ =>
             {
