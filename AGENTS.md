@@ -1,4 +1,4 @@
-# AGENTS.md — Machine-First Handbook for `nwzl` (`v1.1.4`)
+# AGENTS.md — Machine-First Handbook for `nwzl` (`v1.1.5`)
 
 `nwzl` (**拿我纸来 / `pass-the-paper`**) is an **Agent-first** single-solution .NET 10 CLI for multi-lane downloading, pluggable external sources (`IDownloadSource`), AI-assisted title/tag/archive curation, HEVC compatibility repair, safe deduplication, manifest/subtitle/sprite indexing, and hardened local HTTPS/PWA playback.
 
@@ -29,7 +29,7 @@ This file is written directly for AI Agents (Claude Code, Codex, Antigravity, Cu
 
 ---
 
-## 2. Exact Command Surface (`v1.1.4`)
+## 2. Exact Command Surface (`v1.1.5`)
 
 Do **not** invent flags outside this table.
 

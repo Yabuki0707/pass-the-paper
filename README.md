@@ -185,7 +185,7 @@ dotnet test NaWoZhiLai.slnx -c Release
 
 ### 测试边界（诚实声明）
 
-- **已验证**：`.NET 10 Release` 编译、304 项单元测试、`windows-latest` + `ubuntu-latest` CI 矩阵、离线黑盒验收（二维码真实解码、PIN 防爆破、登出吊销、`.srt→VTT`、穿越拦截、`dedupe`/`restore`/`title undo`/`transcode`/`IDownloadSource`）。
+- **已验证**：`.NET 10 Release` 编译、305 项单元测试、`windows-latest` + `ubuntu-latest` CI 矩阵、离线黑盒验收（二维码真实解码、PIN 防爆破、登出吊销、`.srt→VTT`、穿越拦截、`dedupe`/`restore`/`title undo`/`transcode`/`IDownloadSource`）。
 - **离线无法代验**：真实 PikPak `4126` 轮换与 20G 配额截断、多路真 `usque` 吞吐、真 Chrome LevelDB 活态同步、外部视觉模型出词质量、手机端自签 HTTPS 信任、第三方解析工具长期稳定性。
 
 ### 详细文档

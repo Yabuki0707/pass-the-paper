@@ -101,7 +101,7 @@ public sealed class ServerV11Tests : IDisposable
         {
             Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
             Assert.Equal("nwzl", doc.RootElement.GetProperty("service").GetString());
-            Assert.Equal("1.1.4", doc.RootElement.GetProperty("version").GetString());
+            Assert.Equal("1.1.5", doc.RootElement.GetProperty("version").GetString());
         }
 
         using var root = await client.GetAsync("/");
@@ -120,12 +120,12 @@ public sealed class ServerV11Tests : IDisposable
 
         using var client = CreateNoRedirectClient(new Uri(server.BoundUrls[0]));
 
-        // Health stays open & reports 1.1.4.
+        // Health stays open & reports 1.1.5.
         using var health = await client.GetAsync("/api/health");
         Assert.Equal(HttpStatusCode.OK, health.StatusCode);
         using (var doc = JsonDocument.Parse(await health.Content.ReadAsStringAsync()))
         {
-            Assert.Equal("1.1.4", doc.RootElement.GetProperty("version").GetString());
+            Assert.Equal("1.1.5", doc.RootElement.GetProperty("version").GetString());
         }
 
         // Root HTML redirects 302 to /pin.
@@ -495,5 +495,60 @@ public sealed class ServerV11Tests : IDisposable
         Assert.Equal("r.jsonl", cli.GetString("report"));
         Assert.Equal("trash", cli.GetString("trash-dir"));
         Assert.Equal("dedupe.json", cli.GetString("log"));
+    }
+
+    [Fact]
+    public async Task Nested_data_dir_serves_thumbs_and_sprites_and_cjk_video_range_206()
+    {
+        using var dir = new TempDir();
+        string nestedData = Path.Combine(dir.Path, "nwzl", "data");
+        Directory.CreateDirectory(Path.Combine(nestedData, "thumbs"));
+        Directory.CreateDirectory(Path.Combine(nestedData, "sprites"));
+        File.WriteAllBytes(Path.Combine(nestedData, "thumbs", "v1.jpg"), new byte[] { 0xFF, 0xD8, 0xFF, 0xE0 });
+        File.WriteAllBytes(Path.Combine(nestedData, "sprites", "v1.jpg"), new byte[] { 0xFF, 0xD8, 0xFF, 0xE0 });
+        File.WriteAllText(Path.Combine(nestedData, "secret.json"), "{}");
+        string folder = Path.Combine(dir.Path, "示例目录");
+        Directory.CreateDirectory(folder);
+        string videoName = "示例 视频（番外）测试！.mp4";
+        byte[] payload = Enumerable.Range(0, 4096).Select(i => (byte)(i % 251)).ToArray();
+        File.WriteAllBytes(Path.Combine(folder, videoName), payload);
+
+        await using var server = new MediaServer(new MediaServerOptions
+        {
+            LibraryRoot = dir.Path,
+            DataDir = nestedData,
+            WebRoot = dir.Path,
+            Host = "127.0.0.1",
+            Port = 0,
+            Pin = "2468",
+        });
+        await server.StartAsync();
+
+        var handler = new HttpClientHandler { UseCookies = true, CookieContainer = new System.Net.CookieContainer(), AllowAutoRedirect = false };
+        using var client = new HttpClient(handler) { BaseAddress = new Uri(server.BoundUrls[0]) };
+
+        using var login = await client.PostAsync("/api/auth/pin",
+            new StringContent("""{"pin":"2468"}""", System.Text.Encoding.UTF8, "application/json"));
+        Assert.Equal(HttpStatusCode.OK, login.StatusCode);
+
+        using var thumb = await client.GetAsync("/nwzl/data/thumbs/v1.jpg");
+        Assert.Equal(HttpStatusCode.OK, thumb.StatusCode);
+        Assert.Equal("image/jpeg", thumb.Content.Headers.ContentType?.MediaType);
+
+        using var sprite = await client.GetAsync("/nwzl/data/sprites/v1.jpg");
+        Assert.Equal(HttpStatusCode.OK, sprite.StatusCode);
+
+        using var secret = await client.GetAsync("/nwzl/data/secret.json");
+        Assert.Equal(HttpStatusCode.NotFound, secret.StatusCode);
+
+        string encUrl = "/" + Uri.EscapeDataString("示例目录") + "/" + Uri.EscapeDataString(videoName);
+        using var req = new HttpRequestMessage(HttpMethod.Get, encUrl);
+        req.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0, 1023);
+        using var vid = await client.SendAsync(req);
+        Assert.Equal(HttpStatusCode.PartialContent, vid.StatusCode);
+        Assert.Equal("video/mp4", vid.Content.Headers.ContentType?.MediaType);
+        Assert.Equal(1024, (await vid.Content.ReadAsByteArrayAsync()).Length);
+        Assert.Equal(0, vid.Content.Headers.ContentRange?.From);
+        Assert.Equal(1023, vid.Content.Headers.ContentRange?.To);
     }
 }

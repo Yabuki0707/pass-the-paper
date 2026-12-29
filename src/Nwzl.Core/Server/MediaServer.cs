@@ -84,7 +84,7 @@ public sealed class MediaServerOptions
 /// </summary>
 public sealed class MediaServer : IAsyncDisposable
 {
-    private const string ServiceVersion = "1.1.4";
+    private const string ServiceVersion = "1.1.5";
     private const string SessionCookieName = "nwzl_session";
     private const string SessionVersionPrefix = "v1";
     private const int SessionLifetimeDays = 30;
@@ -226,7 +226,7 @@ public sealed class MediaServer : IAsyncDisposable
 
     private static readonly byte[] ServiceWorkerScript = Encoding.UTF8.GetBytes("""
         'use strict';
-        const CACHE_NAME = 'nwzl-shell-v1.1.4';
+        const CACHE_NAME = 'nwzl-shell-v1.1.5';
         const SHELL_PATHS = new Set([
           '/',
           '/index.html',
@@ -365,6 +365,7 @@ public sealed class MediaServer : IAsyncDisposable
     private readonly Action<string>? _onEvent;
     private readonly string _libraryRoot;
     private readonly string _dataDir;
+    private readonly string[] _dataRelSegments;
     private readonly string _webRoot;
     private readonly string _normalizedHost;
     private readonly HashSet<string> _allowedMediaExts;
@@ -402,6 +403,7 @@ public sealed class MediaServer : IAsyncDisposable
 
         _libraryRoot = NormalizeRootDir(options.LibraryRoot);
         _dataDir = NormalizeRootDir(options.DataDir);
+        _dataRelSegments = ComputeNestedDataSegments(_libraryRoot, _dataDir);
         _webRoot = NormalizeRootDir(options.WebRoot);
 
         _allowedMediaExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -732,26 +734,26 @@ public sealed class MediaServer : IAsyncDisposable
             return;
         }
 
-        // /data/manifest.json, /data/thumbs/*, /data/sprites/*
-        if (first.Equals("data", StringComparison.OrdinalIgnoreCase))
+        // /data/manifest.json, /data/thumbs/*, /data/sprites/* (plus nested <dataPrefix>/... when DataDir lives inside LibraryRoot, e.g. nwzl/data/*)
+        if (TryMatchDataRoute(segments, out string[] dataSubSegments))
         {
-            if (segments.Length == 2 && segments[1].Equals("manifest.json", StringComparison.OrdinalIgnoreCase))
+            if (dataSubSegments.Length == 1 && dataSubSegments[0].Equals("manifest.json", StringComparison.OrdinalIgnoreCase))
             {
                 await ServeFixedFileAsync(context, _dataDir, new[] { "manifest.json" }, "application/json; charset=utf-8", "no-store").ConfigureAwait(false);
                 return;
             }
 
-            if (segments.Length >= 3
-                && (segments[1].Equals("thumbs", StringComparison.OrdinalIgnoreCase)
-                    || segments[1].Equals("sprites", StringComparison.OrdinalIgnoreCase)))
+            if (dataSubSegments.Length >= 2
+                && (dataSubSegments[0].Equals("thumbs", StringComparison.OrdinalIgnoreCase)
+                    || dataSubSegments[0].Equals("sprites", StringComparison.OrdinalIgnoreCase)))
             {
-                string ext = Path.GetExtension(segments[^1]);
+                string ext = Path.GetExtension(dataSubSegments[^1]);
                 if (!DataImageMimeTypes.TryGetValue(ext, out string? mime))
                 {
                     context.Response.StatusCode = StatusCodes.Status404NotFound;
                     return;
                 }
-                await ServeFixedFileAsync(context, _dataDir, segments[1..], mime, "private, max-age=86400").ConfigureAwait(false);
+                await ServeFixedFileAsync(context, _dataDir, dataSubSegments, mime, "private, max-age=86400").ConfigureAwait(false);
                 return;
             }
 
@@ -1651,6 +1653,52 @@ public sealed class MediaServer : IAsyncDisposable
             throw new InvalidOperationException($"Invalid server host '{host}'.");
 
         return raw;
+    }
+
+    private bool TryMatchDataRoute(string[] segments, out string[] subSegments)
+    {
+        if (segments.Length >= 1 && segments[0].Equals("data", StringComparison.OrdinalIgnoreCase))
+        {
+            subSegments = segments[1..];
+            return true;
+        }
+
+        if (_dataRelSegments.Length > 0 && segments.Length > _dataRelSegments.Length)
+        {
+            bool match = true;
+            for (int i = 0; i < _dataRelSegments.Length; i++)
+            {
+                if (!segments[i].Equals(_dataRelSegments[i], PathCmp))
+                {
+                    match = false;
+                    break;
+                }
+            }
+            if (match)
+            {
+                subSegments = segments[_dataRelSegments.Length..];
+                return true;
+            }
+        }
+
+        subSegments = Array.Empty<string>();
+        return false;
+    }
+
+    private static string[] ComputeNestedDataSegments(string libraryRootWithSep, string dataDirWithSep)
+    {
+        if (!dataDirWithSep.StartsWith(libraryRootWithSep, PathCmp)
+            || dataDirWithSep.Length <= libraryRootWithSep.Length)
+            return Array.Empty<string>();
+
+        string rel = dataDirWithSep[libraryRootWithSep.Length..]
+            .Trim(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        if (rel.Length == 0) return Array.Empty<string>();
+
+        string[] parts = rel.Split(new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar }, StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 1 && parts[0].Equals("data", StringComparison.OrdinalIgnoreCase))
+            return Array.Empty<string>();
+        return parts;
     }
 
     private static string NormalizeRootDir(string path)

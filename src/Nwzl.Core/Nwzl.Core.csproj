@@ -6,7 +6,7 @@
     <Nullable>enable</Nullable>
     <RootNamespace>Nwzl.Core</RootNamespace>
     <AssemblyName>Nwzl.Core</AssemblyName>
-    <Version>1.1.4</Version>
+    <Version>1.1.5</Version>
     <Description>NaWoZhiLai (拿我纸来) core library: multi-lane downloader, LLM title pipeline, archive builder, manifest generator, and local media server.</Description>
   </PropertyGroup>
 
