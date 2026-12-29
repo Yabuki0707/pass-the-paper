@@ -1,0 +1,61 @@
+# VCS & CI
+.git
+.github
+.gitignore
+
+# Build artifacts
+**/bin
+**/obj
+publish
+artifacts
+TestResults
+
+# Tests & docs (not needed in runtime image)
+tests
+docs
+README*.md
+AGENTS.md
+LICENSE
+
+# Local configs, secrets, and media state
+local
+state
+data
+thumbs
+sprites
+downloads
+media
+tools
+nwzl.json
+pkdl.json
+config.local.json
+config/local*.json
+links.json
+newlinks_list.json
+duplicates.json
+share_times.json
+download_archive.json
+download_archive.csv
+nwzl_state.json
+pkdl_state.json
+nwzl_events.jsonl
+pkdl_events.jsonl
+status.json
+stop.flag
+*.dlstate.json
+*.lock
+*.pfx
+*.pem
+*.key
+.env
+.env.*
+*.log
+*.tmp
+*.exe
+
+# Editor / OS
+.vs
+.vscode
+.idea
+.DS_Store
+Thumbs.db

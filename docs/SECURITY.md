@@ -12,6 +12,7 @@ Never place secrets in `nwzl.json`, command history snippets shared publicly, or
 | --- | --- | --- |
 | LLM API Key | `NWZL_LLM_API_KEY` | `titlePipeline.apiKey` |
 | HTTPS PFX Password | `NWZL_SERVER_PFX_PASSWORD` | `server.pfxPassword` |
+| LAN Access PIN | `NWZL_SERVER_PIN` | `server.pin` / `--pin` |
 | API Proxy URL | `NWZL_API_PROXY` | Hardcoded public configs |
 | LLM Endpoint / Model | `NWZL_LLM_BASE_URL`, `NWZL_LLM_MODEL` | Shared config templates |
 
@@ -29,6 +30,8 @@ Legacy ad-hoc PowerShell HTTP servers (`serve.ps1`) commonly expose directory tr
 - **Extension Allowlist**: Only extensions listed in `server.allowedExtensions` (video formats such as `.mp4`, `.mkv`, `.webm`, `.mov`, etc.) are served as media.
 - **Directory Exclusion**: Internal directories listed in `skipDirs` (`assets`, `data`, `tools`, `state`, `web`) are excluded from library scanning and media listing.
 - **Path Confinement**: File requests are strictly confined to the configured library root / web root to prevent traversal (`../`).
+- **Optional PIN Gate**: Set `NWZL_SERVER_PIN` (preferred over `--pin` or JSON). Uses SHA-256 + `FixedTimeEquals`, per-IP rate limiting (8 failed attempts / 60s → `429`), and `HttpOnly; SameSite=Lax` HMAC-SHA256-signed session cookies. Never accepts PINs in query strings or QR codes.
+- **Subtitle Allowlist**: When `server.enableSubtitles` is `true`, only `.vtt` and `.srt` files strictly under `libraryRoot` are served (`.srt` converted on the fly to WebVTT with a 16 MB cap; same traversal/symlink/ADS guards as videos).
 - **Concurrency Cap**: `server.maxConcurrentRequests` (default `64`) protects local CPU/disk I/O from runaway requests.
 
 ### Safe LAN Checklist

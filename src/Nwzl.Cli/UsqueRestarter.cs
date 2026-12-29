@@ -1,6 +1,8 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Net;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Nwzl.Core.Accounts;
 using Nwzl.Core.Common;
 using Nwzl.Core.Config;
@@ -138,7 +140,73 @@ public sealed class UsqueRestarter
         }
     }
 
-    public static bool IsListenerUsque(int pid) => ProcessProbe.IsProcessAlive(pid, "usque");
+    public static bool IsListenerUsque(int pid)
+    {
+        if (OperatingSystem.IsLinux())
+            return TryGetLinuxExecutableName(pid) is { } exe && exe.Equals("usque", StringComparison.OrdinalIgnoreCase);
+        return ProcessProbe.IsProcessAlive(pid, "usque");
+    }
+
+    public static IReadOnlyList<int> ParseSsListeningPids(string ssOutput, int port)
+    {
+        var pids = new List<int>();
+        var seen = new HashSet<int>();
+        string suffix = ":" + port;
+
+        foreach (string rawLine in ssOutput.Split('\n'))
+        {
+            string line = rawLine.Trim();
+            if (line.Length == 0) continue;
+            var parts = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length < 4) continue;
+            if (!parts[0].Equals("LISTEN", StringComparison.OrdinalIgnoreCase)) continue;
+            if (!parts[3].EndsWith(suffix, StringComparison.Ordinal)) continue;
+
+            foreach (Match m in Regex.Matches(line, @"\bpid=(\d+)\b"))
+            {
+                if (int.TryParse(m.Groups[1].Value, out int pid) && pid > 0 && seen.Add(pid))
+                    pids.Add(pid);
+            }
+        }
+        return pids;
+    }
+
+    public static IReadOnlyList<int> ParseLsofPids(string lsofOutput)
+    {
+        var pids = new List<int>();
+        var seen = new HashSet<int>();
+        foreach (string rawLine in lsofOutput.Split('\n'))
+        {
+            if (int.TryParse(rawLine.Trim(), out int pid) && pid > 0 && seen.Add(pid))
+                pids.Add(pid);
+        }
+        return pids;
+    }
+
+    public static IReadOnlyList<string> ParseProcNetTcpListeningInodes(string procNetTcpOutput, int port)
+    {
+        var inodes = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (string rawLine in procNetTcpOutput.Split('\n'))
+        {
+            string line = rawLine.Trim();
+            if (line.Length == 0) continue;
+            var parts = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length < 10) continue;
+            if (!parts[3].Equals("0A", StringComparison.OrdinalIgnoreCase)) continue;
+
+            int colon = parts[1].LastIndexOf(':');
+            if (colon < 0) continue;
+            if (!int.TryParse(parts[1][(colon + 1)..], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int localPort))
+                continue;
+            if (localPort != port) continue;
+
+            string inode = parts[9];
+            if (inode.Length > 0 && inode != "0" && seen.Add(inode))
+                inodes.Add(inode);
+        }
+        return inodes;
+    }
 
     private static string CaptureStderr(List<string> lines)
     {
@@ -177,7 +245,18 @@ public sealed class UsqueRestarter
 
     private async Task KillUsqueListenerAsync(int port, CancellationToken ct)
     {
-        if (!OperatingSystem.IsWindows()) return;
+        if (OperatingSystem.IsWindows())
+        {
+            await KillWindowsUsqueListenerAsync(port, ct).ConfigureAwait(false);
+        }
+        else if (OperatingSystem.IsLinux())
+        {
+            await KillLinuxUsqueListenerAsync(port, ct).ConfigureAwait(false);
+        }
+    }
+
+    private async Task KillWindowsUsqueListenerAsync(int port, CancellationToken ct)
+    {
         try
         {
             var res = await ProcessProbe.RunCaptureAsync("netstat", new[] { "-ano" }, TimeSpan.FromSeconds(5), ct).ConfigureAwait(false);
@@ -211,5 +290,160 @@ public sealed class UsqueRestarter
             }
         }
         catch { }
+    }
+
+    private async Task KillLinuxUsqueListenerAsync(int port, CancellationToken ct)
+    {
+        var pids = await FindLinuxListeningPidsAsync(port, ct).ConfigureAwait(false);
+        var seen = new HashSet<int>();
+
+        foreach (int pid in pids)
+        {
+            if (pid <= 0 || pid == Environment.ProcessId || !seen.Add(pid)) continue;
+
+            // Safety: ONLY terminate listeners whose /proc/<pid>/exe basename is strictly "usque"!
+            string? exeName = TryGetLinuxExecutableName(pid);
+            if (exeName is null || !exeName.Equals("usque", StringComparison.OrdinalIgnoreCase))
+            {
+                string reported = exeName ?? ProcessProbe.TryGetProcessName(pid) ?? "unknown";
+                _log?.Invoke($"refusing to kill non-usque listener on port {port}: pid={pid} name={reported}");
+                continue;
+            }
+
+            try
+            {
+                await ProcessProbe.RunCaptureAsync("kill", new[] { "-TERM", pid.ToString(CultureInfo.InvariantCulture) }, TimeSpan.FromSeconds(2), ct)
+                    .ConfigureAwait(false);
+            }
+            catch { }
+
+            var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(3);
+            bool exited = false;
+            while (DateTimeOffset.UtcNow < deadline && !ct.IsCancellationRequested)
+            {
+                if (!ProcessProbe.IsProcessAlive(pid))
+                {
+                    exited = true;
+                    break;
+                }
+                await Task.Delay(100, ct).ConfigureAwait(false);
+            }
+
+            if (!exited)
+            {
+                try
+                {
+                    using var p = Process.GetProcessById(pid);
+                    p.Kill(entireProcessTree: true);
+                    p.WaitForExit(2000);
+                }
+                catch { }
+            }
+        }
+    }
+
+    private static async Task<IReadOnlyList<int>> FindLinuxListeningPidsAsync(int port, CancellationToken ct)
+    {
+        try
+        {
+            var ssRes = await ProcessProbe.RunCaptureAsync("ss", new[] { "-ltnp" }, TimeSpan.FromSeconds(5), ct).ConfigureAwait(false);
+            if (ssRes.ExitCode == 0)
+            {
+                var ssPids = ParseSsListeningPids(ssRes.StdOut, port);
+                if (ssPids.Count > 0) return ssPids;
+            }
+        }
+        catch { }
+
+        try
+        {
+            var lsofRes = await ProcessProbe.RunCaptureAsync(
+                "lsof",
+                new[] { "-nP", $"-iTCP:{port}", "-sTCP:LISTEN", "-t" },
+                TimeSpan.FromSeconds(5),
+                ct).ConfigureAwait(false);
+            if (lsofRes.ExitCode == 0)
+            {
+                var lsofPids = ParseLsofPids(lsofRes.StdOut);
+                if (lsofPids.Count > 0) return lsofPids;
+            }
+        }
+        catch { }
+
+        return FindPidsFromProcNet(port);
+    }
+
+    private static IReadOnlyList<int> FindPidsFromProcNet(int port)
+    {
+        var inodes = new HashSet<string>(StringComparer.Ordinal);
+        foreach (string path in new[] { "/proc/net/tcp", "/proc/net/tcp6" })
+        {
+            try
+            {
+                if (!File.Exists(path)) continue;
+                foreach (string inode in ParseProcNetTcpListeningInodes(File.ReadAllText(path), port))
+                    inodes.Add(inode);
+            }
+            catch { }
+        }
+        if (inodes.Count == 0) return Array.Empty<int>();
+
+        var pids = new List<int>();
+        var seen = new HashSet<int>();
+        try
+        {
+            foreach (string procDir in Directory.EnumerateDirectories("/proc"))
+            {
+                if (!int.TryParse(Path.GetFileName(procDir), out int pid) || pid <= 0) continue;
+                string fdDir = Path.Combine(procDir, "fd");
+                try
+                {
+                    if (!Directory.Exists(fdDir)) continue;
+                    foreach (string fdPath in Directory.EnumerateFileSystemEntries(fdDir))
+                    {
+                        try
+                        {
+                            // Use raw symlink target (LinkTarget) because /proc/<pid>/fd/* socket links
+                            // are non-path tokens like "socket:[12345]".
+                            var fi = new FileInfo(fdPath);
+                            string? target = fi.LinkTarget;
+                            if (target is null) continue;
+                            if (!target.StartsWith("socket:[", StringComparison.Ordinal) || !target.EndsWith(']')) continue;
+                            string inode = target["socket:[".Length..^1];
+                            if (inodes.Contains(inode) && seen.Add(pid))
+                            {
+                                pids.Add(pid);
+                                break;
+                            }
+                        }
+                        catch { }
+                    }
+                }
+                catch { }
+            }
+        }
+        catch { }
+        return pids;
+    }
+
+    private static string? TryGetLinuxExecutableName(int pid)
+    {
+        if (pid <= 0) return null;
+        try
+        {
+            string exeLink = $"/proc/{pid}/exe";
+            var fi = new FileInfo(exeLink);
+            string? target = fi.LinkTarget ?? File.ResolveLinkTarget(exeLink, returnFinalTarget: false)?.FullName;
+            if (string.IsNullOrWhiteSpace(target)) return null;
+
+            const string deletedSuffix = " (deleted)";
+            if (target.EndsWith(deletedSuffix, StringComparison.Ordinal))
+                target = target[..^deletedSuffix.Length];
+            return Path.GetFileName(target);
+        }
+        catch
+        {
+            return null;
+        }
     }
 }

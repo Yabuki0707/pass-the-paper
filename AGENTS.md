@@ -1,6 +1,8 @@
-# AGENTS.md — Machine-First Handbook for `nwzl`
+# AGENTS.md — Machine-First Handbook for `nwzl` (`v1.1.0`)
 
-`nwzl` (**拿我纸来 / `pass-the-paper`**) is an **Agent-first** single-solution .NET 10 CLI for multi-lane downloading, AI-assisted title/archive curation, manifest + sprite indexing, and hardened local HTTPS playback.
+`nwzl` (**拿我纸来 / `pass-the-paper`**) is an **Agent-first** single-solution .NET 10 CLI for multi-lane downloading, pluggable external sources (`IDownloadSource`), AI-assisted title/tag/archive curation, HEVC compatibility repair, safe deduplication, manifest/subtitle/sprite indexing, and hardened local HTTPS/PWA playback.
+
+License: **MITNC-1.1** (`LicenseRef-MITNC-1.1`, MIT + No Capture — source-available, free for non-Excluded commercial and personal use; independent users may send code to AI assistants for ephemeral session inference under Section 2(d)).
 
 This file is written directly for AI Agents (Claude Code, Codex, Antigravity, Cursor, OpenCode, etc.). Follow these rules strictly to operate `nwzl` safely with zero accidents.
 
@@ -8,49 +10,52 @@ This file is written directly for AI Agents (Claude Code, Codex, Antigravity, Cu
 
 ## 1. Golden Rules (Non-Negotiable)
 
-1. **Always pass `--json`** on every operational command (`init`, `doctor`, `run`, `stop`, `status`, `lanes`, `archive`, `title`, `manifest`, `serve`, `pipeline`). Never parse human-formatted prose when structured JSON is available.
+1. **Always pass `--json`** on every operational command. Never parse human-formatted prose or ASCII QR art when structured JSON is available.
 2. **Branch exclusively on `exitCode` and `errorCode`**, never by substring-matching `summary` or `error` text.
-3. **Run `nwzl doctor --config <path> --json` before `nwzl run`**. Do not start downloads blindly if dependencies, config, egress uniqueness, or auth checks fail.
+3. **Run `nwzl doctor --config <path> --offline --json` (or full `doctor`) before `nwzl run`**. Never start downloads blindly if dependencies, config, egress uniqueness, or auth checks fail.
 4. **Never inspect, print, copy, or commit secrets or user credentials**:
-   - Do not dump environment variables (`NWZL_LLM_API_KEY`, `NWZL_SERVER_PFX_PASSWORD`, etc.).
-   - Do not store plaintext API keys or PFX passwords in `nwzl.json`.
-   - Do not read or exfiltrate `accountPoolDir`, `*.pfx`, `*.key`, `*.pem`, `.env`, or local media libraries unless the task specifically requires a safe check.
-5. **Respect single-instance locking (`exitCode: 2`)**. If `nwzl run` returns `2`, another instance holds `nwzl.lock`. Inspect it with `nwzl status --json` — do **not** delete `nwzl.lock` manually.
+   - Do not dump environment variables (`NWZL_LLM_API_KEY`, `NWZL_SERVER_PFX_PASSWORD`, `NWZL_SERVER_PIN`, `NWZL_API_PROXY`).
+   - Do not store plaintext API keys, PFX passwords, or PINs in `nwzl.json`.
+   - Do not put `--pin` values in URLs, QR codes, or logs; prefer `NWZL_SERVER_PIN` env var.
+   - Do not read or exfiltrate `accountPoolDir`, `*.pfx`, `*.key`, `*.pem`, `.env`, or personal media libraries.
+5. **Respect single-instance locking (`exitCode: 2`)**. If `nwzl run` returns `2`, inspect `nwzl status --json` — never delete `nwzl.lock` manually.
 6. **Stop gracefully with `nwzl stop --config <path> --timeout <sec> --json`**. Do not hard-kill processes unless `stop` fails and the user explicitly confirms.
-7. **Preview before mutating titles or running long batches**: use `nwzl title run --dry-run --limit 5 --json` before full runs or `nwzl title apply`.
-8. **Keep local playback loopback-only by default**. Never pass `--allow-lan` unless the user explicitly asks to expose the server on the LAN.
-9. **Discover exact schemas dynamically** with `nwzl schema` or `nwzl schema --command <name>` when unsure about a command's JSON payload.
+7. **Default to dry-run for mutating media commands**:
+   - `nwzl title run --dry-run --limit 5 --json` skips LLM token spend unless `--preview-llm` is explicitly requested.
+   - `nwzl transcode` defaults to dry-run; only pass `--apply` after user confirmation.
+   - `nwzl dedupe` defaults to dry-run; only pass `--move-to-trash` (never deletes permanently!) after user confirmation.
+8. **Keep playback loopback-only by default**. Never pass `--allow-lan` or `--replace` or `--force` unless the user explicitly approves.
+9. **Discover exact flags dynamically** with `nwzl schema` or `nwzl schema --command <name>`.
 
 ---
 
-## 2. Exact Command Surface
+## 2. Exact Command Surface (`v1.1.0`)
 
 Do **not** invent flags outside this table.
 
-| Command | Supported Flags | Purpose |
-| --- | --- | --- |
-| `nwzl init` | `[--dir <path>] [--json]` | Scaffold a starter config workspace |
-| `nwzl doctor` | `[--config <path>] [--json]` | Preflight check (config, lanes, IP uniqueness, auth, quota, disk, ffmpeg) |
-| `nwzl run` | `[--config <path>] [--dry-run] [--stop-on-quota] [--post-pipeline] [--json]` | Single-instance multi-lane downloader |
-| `nwzl stop` | `[--config <path>] [--timeout <sec>] [--json]` | Signal graceful stop via `stop.flag` and wait |
-| `nwzl status` | `[--config <path>] [--tail <n>] [--json]` | Read atomic `status.json` + tail `nwzl_events.jsonl` |
-| `nwzl lanes list` | `[--config <path>] [--json]` | List configured lanes and dedup groups |
-| `nwzl lanes probe` | `[--config <path>] [--lane <name>] [--json]` | Probe egress IP and latency per lane |
-| `nwzl lanes restart` | `[--config <path>] [--lane <name>] [--json]` | Restart optional `usque` proxy lane(s) |
-| `nwzl archive build` | `[--config <path>] [--json]` | Build `download_archive.json` & `.csv` |
-| `nwzl title run` | `[--config <path>] [--apply-only] [--dry-run] [--limit <n>] [--only <kw>] [--force] [--json]` | Generate AI titles/summaries from frame contact sheets |
-| `nwzl title apply` | `[--config <path>] [--dry-run] [--limit <n>] [--only <kw>] [--force] [--json]` | Apply pending title rename plans safely |
-| `nwzl title status` | `[--config <path>] [--json]` | Report title pipeline progress and state counts |
-| `nwzl manifest build` | `[--config <path>] [--incremental] [--force] [--no-sprites] [--json]` | Probe media, generate thumbnails, single-pass sprites, and manifest |
-| `nwzl serve` | `[--config <path>] [--host <h>] [--port <n>] [--allow-lan] [--https-pfx <path>] [--json]` | Start hardened Kestrel local HTTP/HTTPS media player |
-| `nwzl pipeline` | `[--config <path>] [--dry-run] [--apply-only] [--no-sprites] [--json]` | Run archive + title + manifest curation pipeline |
-| `nwzl schema` | `[--command <name>]` | Emit machine-readable CLI/envelope schema |
+| Command | Supported Flags | Mutates Disk | Purpose |
+| --- | --- | :---: | --- |
+| `nwzl init` | `[--dir <path>] [--force] [--json]` | Yes | Scaffold starter config templates |
+| `nwzl doctor` | `[--config <path>] [--offline] [--json]` | No | Preflight check (config, lanes, IP dedup, auth, quota, disk, ffmpeg) |
+| `nwzl run` | `[--config <path>] [--dry-run] [--stop-on-quota] [--post-pipeline] [--from-file <path>] [--source <name>] [--json]` | Yes | Multi-lane PikPak supervisor OR URL-list download via `IDownloadSource` |
+| `nwzl stop` | `[--config <path>] [--timeout <sec>] [--json]` | Yes | Graceful stop via `stop.flag` (safe PID + process-name check) |
+| `nwzl status` | `[--config <path>] [--tail <n>] [--json]` | No | Read atomic `status.json` + tail `nwzl_events.jsonl` |
+| `nwzl lanes` | `list\|probe\|restart [--config <path>] [--lane <name>] [--json]` | No | Inspect, probe, or restart enabled `usque` lanes (never `direct`) |
+| `nwzl sources` | `list\|resolve [--config <path>] [--url <uri>] [--file <path>] [--source <name>] [--json]` | No | Inspect registered sources (`pikpak`/`direct`/`external`) or probe URLs |
+| `nwzl archive build` | `[--config <path>] [--json]` | Yes | Build `download_archive.json` & UTF-8 BOM RFC-4180 `.csv` |
+| `nwzl title` | `run\|apply\|status [--config <path>] [--apply-only] [--dry-run] [--preview-llm] [--limit <n>] [--only <kw>] [--force] [--json]` | Yes | Vision AI titles (keeps `第NN期`/`番外`/`EP`/`SxxExx` prefixes by default via `preserveSeriesPrefixes`), optional non-filename tags (`enableTags`), safe rename (`rename-log.json` chains honored by `nwzl run`) |
+| `nwzl manifest build` | `[--config <path>] [--incremental] [--force] [--no-sprites] [--json]` | Yes | Probe media, detect HEVC, discover `.vtt`/`.srt` subtitles, build thumbs/sprites & `manifest.json` |
+| `nwzl transcode` | `[--config <path>] [--dry-run] [--apply] [--replace] [--all] [--out <dir>] [--crf <n>] [--max-height <n>] [--audio-bitrate <ab>] [--concurrency <n>] [--only <kw>] [--limit <n>] [--report <path>] [--json]` | Yes (with `--apply`) | Repair HEVC/incompatible videos to H.264/AAC MP4 (`faststart`); `.bak` kept on `--replace` |
+| `nwzl dedupe` | `[--config <path>] [--dry-run] [--move-to-trash] [--trash-dir <dir>] [--log <path>] [--probe-dimensions] [--fast] [--json]` | Yes (with `--move-to-trash`) | Exact fingerprint + SHA-256 duplicate finder; moves to trash dir with `dedupe-log.json` undo manifest |
+| `nwzl serve` | `[--config <path>] [--host <h>] [--port <n>] [--allow-lan] [--https-pfx <path>] [--pin <pin>] [--pwa-disguise <none\|calculator\|notes\|reader>] [--pwa-name <name>] [--no-subtitles] [--no-qr] [--json]` | No | Hardened Kestrel HTTP/HTTPS player + PWA disguise + `.srt→VTT` + optional PIN + LAN ASCII QR |
+| `nwzl pipeline` | `[--config <path>] [--dry-run] [--apply-only] [--no-sprites] [--json]` | Yes | End-to-end `run -> archive -> title -> manifest` |
+| `nwzl schema` | `[--command <name>]` | No | Emit machine-readable CLI JSON contract |
 
 ---
 
 ## 3. Uniform JSON Envelope
 
-When `--json` is supplied, every command outputs a single JSON object matching `schemaVersion: "1.0"`:
+Every `--json` command outputs a single object matching `schemaVersion: "1.0"`:
 
 ```json
 {
@@ -64,9 +69,7 @@ When `--json` is supplied, every command outputs a single JSON object matching `
 }
 ```
 
-On failure, `ok` is `false`, `error` carries a concise human-readable diagnostic, and `errorCode` provides a stable identifier. Fields that are `null` are omitted (`DefaultIgnoreCondition.WhenWritingNull`).
-
-See [docs/AGENT_CONTRACT.md](docs/AGENT_CONTRACT.md) for full contract details.
+When `ok` is `false`, inspect `exitCode` and `errorCode`. Note `nwzl serve --json` prints a compact single-line `server_ready` envelope containing `urls`, `lanUrls`, `pinEnabled`, `pwaDisguise`, and `subtitlesEnabled` (suppresses ASCII QR on stdout so JSON stays clean).
 
 ---
 
@@ -75,30 +78,29 @@ See [docs/AGENT_CONTRACT.md](docs/AGENT_CONTRACT.md) for full contract details.
 | Exit Code | Constant | Meaning | Agent Action |
 | ---: | --- | --- | --- |
 | `0` | `Ok` | Command succeeded | Proceed to next step |
-| `1` | `GenericError` | Unexpected runtime failure | Inspect `error`, `errorCode`, and `nwzl_events.jsonl`; stop and report |
-| `2` | `Locked` | Another `nwzl` instance holds `nwzl.lock` | Do not retry blindly or delete lock; inspect with `nwzl status --json` |
-| `3` | `AuthExpired` | Remote auth/session token expired | Halt retries; ask the user to refresh credentials in their account pool |
-| `4` | `QuotaExhausted` | Account/share quota exhausted | Stop cleanly (especially with `--stop-on-quota`); report remaining items |
-| `5` | `PartialFailure` | Completed with some failed files/items | Inspect `data` and `status.json` / events; report failed items, safe to retry |
-| `6` | `NetworkError` | Transient or persistent network failure | Run `nwzl lanes probe --json`; retry with backoff if lanes recover |
-| `10` | `ConfigError` | Missing/invalid config file or field | Fix config schema issues before re-running; do not loop |
-| `11` | `DependencyMissing` | Required optional tool missing (`ffmpeg`, `ffprobe`, etc.) | Set `NWZL_FFMPEG_DIR`/`ffmpegDir` or ask user to install dependency |
-| `130` | `Interrupted` | Interrupted / graceful stop requested | Treat as clean cancellation; resume safely later |
+| `1` | `GenericError` | Unexpected runtime failure | Inspect `error`, `errorCode`, and events; stop and report |
+| `2` | `Locked` | Another `nwzl` instance holds `nwzl.lock` | Do not delete lock; inspect with `nwzl status --json` |
+| `3` | `AuthExpired` | Remote auth/session token expired | Halt immediately; ask user to re-login in account pool |
+| `4` | `QuotaExhausted` | Daily quota exhausted (`outcome=QuotaExhausted` with `--stop-on-quota`) | Stop cleanly; resume next day or rotate account |
+| `5` | `PartialFailure` | Completed with some failed files/items | Inspect `data` / `errors`; report failed items, safe to retry |
+| `6` | `NetworkError` | Network/proxy/resolver failed across items | Run `nwzl lanes probe --json` or `nwzl sources list --json` |
+| `10` | `ConfigError` | Invalid config/flag or security policy refusal (e.g. `0.0.0.0` without `--allow-lan`) | Fix config/flags before re-running |
+| `11` | `DependencyMissing` | Required tool missing (`ffmpeg`, `ffprobe`, etc.) | Set `NWZL_FFMPEG_DIR` or ask user to install |
+| `130` | `Interrupted` | Graceful stop or Ctrl+C | Clean cancellation; safe to resume later |
 
 ---
 
 ## 5. Environment Variables
 
-Prefer environment variables over putting secrets or machine-specific paths in `nwzl.json`.
-
 | Variable | Purpose |
 | --- | --- |
 | `NWZL_API_PROXY` | Overrides `apiProxy` for API requests |
-| `NWZL_LLM_API_KEY` | LLM API key (preferred over `titlePipeline.apiKey` in JSON) |
+| `NWZL_LLM_API_KEY` | Vision LLM API key (preferred over `titlePipeline.apiKey`) |
 | `NWZL_LLM_BASE_URL` | Overrides `titlePipeline.baseUrl` |
 | `NWZL_LLM_MODEL` | Overrides `titlePipeline.model` |
-| `NWZL_SERVER_PFX_PASSWORD` | Password for `--https-pfx` / `server.httpsPfxPath` (preferred over JSON) |
-| `NWZL_FFMPEG_DIR` (or `FFMPEG_DIR`) | Directory containing `ffmpeg` and `ffprobe` |
+| `NWZL_SERVER_PFX_PASSWORD` | Password for `--https-pfx` |
+| `NWZL_SERVER_PIN` | Optional LAN access passcode (preferred over `--pin` / JSON) |
+| `NWZL_FFMPEG_DIR` | Directory containing `ffmpeg` and `ffprobe` |
 
 ---
 
@@ -107,57 +109,56 @@ Prefer environment variables over putting secrets or machine-specific paths in `
 ### A. First-Time Workspace Setup
 ```text
 1. nwzl init --dir ./local --json
-2. Instruct user to edit ./local/nwzl.json (shareId, lanes, libraryRoot) and set NWZL_LLM_API_KEY if using title curation.
-3. nwzl doctor --config ./local/nwzl.json --json
+2. Ask user to configure ./local/nwzl.json (shareId or externalResolvers, lanes, libraryRoot) and env vars.
+3. nwzl doctor --config ./local/nwzl.json --offline --json
 ```
 
-### B. Safe Download & Monitor Loop
+### B. Multi-Source / Direct URL Download (e.g. YunX / OpenList outputs)
 ```text
-1. nwzl doctor --config ./local/nwzl.json --json          # must return exitCode 0
-2. nwzl run --config ./local/nwzl.json --dry-run --json   # verify plan
-3. nwzl run --config ./local/nwzl.json --stop-on-quota --json
-4. Poll (in separate call while running):
-   nwzl status --config ./local/nwzl.json --tail 20 --json
-5. To stop cleanly:
-   nwzl stop --config ./local/nwzl.json --timeout 30 --json
+1. nwzl sources list --config ./local/nwzl.json --json
+2. nwzl sources resolve --config ./local/nwzl.json --file ./local/urls.txt --json
+3. nwzl run --config ./local/nwzl.json --from-file ./local/urls.txt --dry-run --json
+4. nwzl run --config ./local/nwzl.json --from-file ./local/urls.txt --post-pipeline --json
 ```
+See [docs/SOURCES.md](docs/SOURCES.md) for the external resolver JSON contract and license boundary.
 
-### C. Safe Media Curation Pipeline
+### C. Safe Media Maintenance (Titles, HEVC Repair, Dedupe, Manifest)
 ```text
 1. nwzl archive build --config ./local/nwzl.json --json
-2. nwzl title run --config ./local/nwzl.json --dry-run --limit 5 --json
-3. Review proposed titles with the user when changing prompts or rules.
-4. nwzl title apply --config ./local/nwzl.json --json
+2. nwzl dedupe --config ./local/nwzl.json --json                    # dry-run report only
+   # Ask user before: nwzl dedupe --config ./local/nwzl.json --move-to-trash --json
+3. nwzl transcode --config ./local/nwzl.json --json                 # dry-run plan only
+   # Ask user before: nwzl transcode --config ./local/nwzl.json --apply --json
+4. nwzl title run --config ./local/nwzl.json --dry-run --limit 5 --json
+   # Ask user before spending tokens or running `title apply`
 5. nwzl manifest build --config ./local/nwzl.json --incremental --json
 ```
-Or combine steps after verifying prompts:
-```text
-nwzl pipeline --config ./local/nwzl.json --dry-run --json
-nwzl pipeline --config ./local/nwzl.json --json
-```
 
-### D. Local Playback Server
+### D. Hardened Local / LAN Playback
 ```text
+# Loopback default
 nwzl serve --config ./local/nwzl.json --host 127.0.0.1 --port 8080 --json
+
+# LAN only after explicit user approval (prefer NWZL_SERVER_PIN in env)
+nwzl serve --config ./local/nwzl.json --host 0.0.0.0 --port 8080 --allow-lan --pwa-disguise notes --json
 ```
-For HTTPS, ensure `NWZL_SERVER_PFX_PASSWORD` is exported in the environment and pass `--https-pfx <path>`.
 
 ---
 
 ## 7. Escalate to the Human Before Acting When...
 
 - `exitCode` is `3` (`AuthExpired`) or `4` (`QuotaExhausted`)
-- Passing `--force` to `title run`/`title apply`/`manifest build` on a large library
-- Passing `--allow-lan` to `nwzl serve`
-- Editing `config/prompt.example.md` copies or `titlePipeline.namingRules` that rename real files
-- Encountering `state/rename-log.json` conflicts or deleting any downloaded files
-- Committing files to Git (verify `nwzl.json`, `links.json`, `status.json`, `state/`, `data/`, `downloads/`, `*.pfx`, `*.env` are ignored)
+- Passing `--allow-lan`, `--force`, `--apply` (on `transcode`), `--replace`, `--move-to-trash`, or `--preview-llm`
+- Editing `externalResolvers` executables/args or `titlePipeline.namingRules`
+- Resolving `state/rename-log.json` or restoring items from `.nwzl_trash/`
+- Committing to Git (verify `./local/`, `nwzl.json`, `links.json`, `status.json`, `state/`, `data/`, `downloads/`, `.nwzl_trash/`, `*.pfx`, `*.env` stay ignored)
 
 ---
 
 ## 8. Companion Documentation
 
-- [docs/AGENT_CONTRACT.md](docs/AGENT_CONTRACT.md) — Formal JSON envelope, schema, exit codes, and file contracts
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — System design, lane health state machine, and reliability fixes
-- [docs/SECURITY.md](docs/SECURITY.md) — Secret handling, loopback/HTTPS hardening, and privacy hygiene
-- [docs/MIGRATION.md](docs/MIGRATION.md) — Upgrading from legacy Python/PowerShell/`pkdl` scripts
+- [docs/AGENT_CONTRACT.md](docs/AGENT_CONTRACT.md) — Formal JSON envelope, exit codes, and file contracts
+- [docs/SOURCES.md](docs/SOURCES.md) — `IDownloadSource`, external resolver JSON contract, and YunX/OpenList pairing
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — System design and lane health state machine
+- [docs/SECURITY.md](docs/SECURITY.md) — Secret handling, PIN gate, allowlist, HTTPS, and privacy hygiene
+- [docs/MIGRATION.md](docs/MIGRATION.md) — Upgrading from legacy scripts

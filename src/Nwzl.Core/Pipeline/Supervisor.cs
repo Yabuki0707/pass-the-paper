@@ -17,6 +17,7 @@ public enum SupervisorOutcome
     Locked,
     AuthExpired,
     WaitingQuota,
+    QuotaExhausted,
     PartialFailure,
 }
 
@@ -164,7 +165,7 @@ public sealed class Supervisor
                         _monitor.SetState("quota_exhausted");
                         _monitor.Event("WARN", "all accounts exhausted today; stopping due to --stop-on-quota",
                             eventType: "quota_exhausted");
-                        return Finish(ExitCodes.QuotaExhausted, SupervisorOutcome.WaitingQuota);
+                        return Finish(ExitCodes.QuotaExhausted, SupervisorOutcome.QuotaExhausted);
                     }
 
                     _monitor.SetState("waiting_quota");

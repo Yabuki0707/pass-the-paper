@@ -19,6 +19,25 @@
   var nb = { prev: null, next: null, index: -1, total: 0 };
   var onlyUnseen = false;
   var speedMenu = null;
+  var ccMenu = null;
+  var loopA = null, loopB = null;
+  var brightness = 1;
+  var suppressClickUntil = 0;
+  var touch = {
+    active: false,
+    id: null,
+    startX: 0,
+    startY: 0,
+    startTime: 0,
+    startVol: 0,
+    startBright: 1,
+    mode: '',         // '' | 'vol' | 'bright' | 'boost'
+    moved: false,
+    longTimer: 0,
+    prevRate: 1,
+    lastTapAt: 0,
+    lastTapZone: ''
+  };
 
   var drag = null;                   // 拖动进度条时的状态
   var idleTimer = 0, osdTimer = 0, countTimer = 0, ambTimer = 0;
@@ -64,7 +83,8 @@
               '</div>' +
               '<div class="ctl glass" id="ctl">' +
                 '<div class="pbar" id="pbar" role="slider" tabindex="0" aria-label="播放进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">' +
-                  '<div class="pbar__track"><i class="pbar__buffer" id="pbuf"></i><i class="pbar__played"></i></div>' +
+                  '<div class="pbar__track"><i class="pbar__buffer" id="pbuf"></i><i class="pbar__loop" id="ploop" hidden></i><i class="pbar__played"></i></div>' +
+                  '<span class="pbar__marks" id="pbar-marks"></span>' +
                   '<i class="pbar__thumb"></i>' +
                   '<div class="pbar__tip" id="ptip"><div class="pbar__shot" id="pshot"></div><span class="pbar__time" id="ptime">0:00</span></div>' +
                 '</div>' +
@@ -78,6 +98,10 @@
                   '</div>' +
                   '<div class="ctl__time"><span id="t-cur">0:00</span><b>/</b><span id="t-dur">0:00</span></div>' +
                   '<div class="ctl__spacer"></div>' +
+                  '<div class="menu menu--up" id="cc-menu" hidden>' +
+                    '<button class="ctl__btn menu__btn" id="c-cc" type="button" aria-haspopup="listbox" aria-expanded="false" aria-label="字幕" data-tip="字幕">' + DR.icon('subtitles') + '<span class="sr-only menu__label">字幕</span></button>' +
+                    '<div class="menu__pop glass" role="listbox" aria-label="字幕轨道"></div>' +
+                  '</div>' +
                   '<div class="menu menu--up" id="speed-menu">' +
                     '<button class="ctl__btn ctl__btn--text menu__btn" id="c-speed" type="button" aria-haspopup="listbox" aria-expanded="false" aria-label="播放速度" data-tip="倍速" data-key="- ="><span class="menu__label">1×</span></button>' +
                     '<div class="menu__pop glass" role="listbox" aria-label="播放速度">' +
@@ -102,9 +126,9 @@
     [
       'player', 'stage-wrap', 'amb', 'stage', 'video', 'bigplay', 'pulse', 'osd', 'stage-error',
       'upnext', 'up-cover', 'up-img', 'up-ring', 'up-kicker', 'up-title', 'up-go', 'up-cancel',
-      'ctl', 'pbar', 'pbuf', 'ptip', 'pshot', 'ptime',
+      'ctl', 'pbar', 'pbuf', 'ploop', 'pbar-marks', 'ptip', 'pshot', 'ptime',
       'c-play', 'c-prev', 'c-next', 'c-mute', 'c-vol', 'vol', 't-cur', 't-dur',
-      'speed-menu', 'c-speed', 'c-pip', 'c-theater', 'c-fs', 'pinfo', 'rail', 'side',
+      'cc-menu', 'c-cc', 'speed-menu', 'c-speed', 'c-pip', 'c-theater', 'c-fs', 'pinfo', 'rail', 'side',
       'st-src', 'st-title'
     ].forEach(function (id) { els[id] = document.getElementById(id); });
 
@@ -116,6 +140,24 @@
       setRate(parseFloat(val));
       osd('speed', val + '×');
       poke();
+    });
+
+    ccMenu = ui.menu(els['cc-menu'], function (val) {
+      selectSubtitle(val, true);
+      poke();
+    });
+
+    store.on('bookmarks', function (e) {
+      if (cur && e && e.id === cur.id) {
+        renderBookmarkPanel();
+        renderPbarMarkers();
+      }
+    });
+    store.on('sync', function () {
+      if (cur) {
+        renderBookmarkPanel();
+        renderPbarMarkers();
+      }
     });
 
     if (!document.pictureInPictureEnabled) els['c-pip'].hidden = true;
@@ -143,15 +185,23 @@
     video.addEventListener('enterpictureinpicture', syncPip);
     video.addEventListener('leavepictureinpicture', syncPip);
 
-    video.addEventListener('click', toggle);
-    video.addEventListener('dblclick', toggleFs);
+    video.addEventListener('click', function () {
+      if (performance.now() < suppressClickUntil) return;
+      toggle();
+    });
+    video.addEventListener('dblclick', function () {
+      if (performance.now() < suppressClickUntil) return;
+      toggleFs();
+    });
     els.bigplay.addEventListener('click', toggle);
 
     stage.addEventListener('pointermove', poke);
     stage.addEventListener('pointerdown', poke);
     stage.addEventListener('pointerleave', function () {
-      if (!video.paused && !drag && !(speedMenu && speedMenu.isOpen())) stage.classList.remove('show-ui');
+      if (!video.paused && !drag && !menuOpen()) stage.classList.remove('show-ui');
     });
+
+    bindTouchGestures();
 
     // 进度条：拖动 + 悬停预览
     els.pbar.addEventListener('pointerdown', function (e) {
@@ -233,6 +283,20 @@
         if (cur.ok) { hideError(); video.load(); play(); } else location.reload();
         break;
       case 'back': DR.go(''); break;
+      case 'loop-a': setLoopA(); break;
+      case 'loop-b': setLoopB(); break;
+      case 'loop-clear': clearLoop(); break;
+      case 'bm-add': addBookmark(); break;
+      case 'bm-jump':
+        var jt = parseFloat(t.dataset.t);
+        if (isFinite(jt)) { seekTo(jt); osd('bookmark', ui.fmtTime(jt)); }
+        break;
+      case 'bm-del':
+        if (t.dataset.bmId) {
+          store.removeBookmark(cur.id, t.dataset.bmId);
+          ui.toast('书签已删除', { icon: 'trash' });
+        }
+        break;
     }
   }
 
@@ -242,6 +306,9 @@
     if (!built) build();
     opts = opts || {};
     clearCountdown();
+    cancelTouchGesture();
+    loopA = null;
+    loopB = null;
     hideError();
     stopAmb();
     wrap.classList.remove('has-amb');
@@ -260,7 +327,8 @@
       els.pinfo.innerHTML = '';
       els.rail.innerHTML = '';
       els.side.innerHTML = '<div class="side__card glass"><div class="side__head"><span class="side__kicker">播放列表</span></div><p class="nextcard__empty">没有可播放的视频。</p></div>';
-      document.title = '找不到视频 — ' + (data.libraryName || '拿我纸来');
+      mountSubtitles([]);
+      DR.applyTitle('找不到视频 — ' + (data.libraryName || '拿我纸来'));
       return;
     }
 
@@ -270,6 +338,7 @@
 
     if (!v.ok) {
       expectError = true;
+      mountSubtitles([]);
       video.removeAttribute('src');
       video.load();
       showError('play', v.error);
@@ -281,6 +350,7 @@
       var rate = store.getPref('rate') || 1;
       video.defaultPlaybackRate = rate;
       video.src = v.url;
+      mountSubtitles(v.subtitles || []);
       video.load();
       video.playbackRate = rate;
       applyVolume();
@@ -298,9 +368,10 @@
     renderInfo();
     renderSide();
     renderRail();
+    renderPbarMarkers();
     els['st-src'].innerHTML = '<i class="dot" style="--c:' + v.srcColor + '"></i>' + ui.esc(v.srcName);
     els['st-title'].textContent = v.title;
-    document.title = v.title + ' — ' + (data.libraryName || '拿我纸来');
+    DR.applyTitle(v.title + ' — ' + (data.libraryName || '拿我纸来'));
     lastSec = -1;
     updateUI();
     window.scrollTo(0, 0);
@@ -311,12 +382,16 @@
     if (!built) return;
     persist(true);
     clearCountdown();
+    cancelTouchGesture();
     stopAmb();
     clearTimeout(idleTimer);
+    loopA = null;
+    loopB = null;
     var inPip = document.pictureInPictureElement === video;
     cur = null;
     if (!inPip) {
       video.pause();
+      mountSubtitles([]);
       video.removeAttribute('src');
       video.load();
     }
@@ -340,10 +415,15 @@
     updateUI();
     updateBuffer();
     renderInfo();
+    renderPbarMarkers();
+    reapplySubtitlePref();
     updateMediaSession();
   }
 
   function onTime() {
+    if (!drag && loopA !== null && loopB !== null && loopB > loopA && video.currentTime >= loopB) {
+      video.currentTime = loopA;
+    }
     if (!drag) updateUI();
     maybeSave();
   }
@@ -480,9 +560,345 @@
   }
 
   function syncRateUI() {
+    if (touch.mode === 'boost') return;
     var r = video.playbackRate || 1;
     els['c-speed'].querySelector('.menu__label').textContent = r + '×';
     if (speedMenu) speedMenu.setValue(String(r), r + '×');
+  }
+
+  function menuOpen() {
+    return (speedMenu && speedMenu.isOpen()) || (ccMenu && ccMenu.isOpen());
+  }
+
+  /* ── 字幕轨道 ────────────────────────────────────────────── */
+
+  var curSubs = [];
+  var curSubVal = 'off';
+
+  function mountSubtitles(subs) {
+    Array.prototype.slice.call(video.querySelectorAll('track')).forEach(function (tr) { tr.remove(); });
+    curSubs = (Array.isArray(subs) ? subs : []).filter(function (s) {
+      return s && ui.safeUrl(s.url);
+    });
+    var ccWrap = els['cc-menu'];
+    if (!ccWrap) return;
+
+    if (!curSubs.length) {
+      curSubVal = 'off';
+      ccWrap.hidden = true;
+      ccWrap.querySelector('.menu__pop').innerHTML = '';
+      els['c-cc'].setAttribute('aria-pressed', 'false');
+      return;
+    }
+
+    var popHtml = '<button class="menu__item" type="button" role="option" data-val="off" data-label="关闭" aria-checked="false"><span>关闭字幕</span>' + DR.icon('check') + '</button>';
+    curSubs.forEach(function (sub, idx) {
+      var safeSrc = ui.safeUrl(sub.url);
+      var tr = document.createElement('track');
+      tr.kind = 'subtitles';
+      tr.src = safeSrc;
+      tr.label = sub.label;
+      if (sub.lang) tr.srclang = sub.lang;
+      if (sub.isDefault) tr.default = true;
+      video.appendChild(tr);
+      popHtml += '<button class="menu__item" type="button" role="option" data-val="' + idx + '" data-label="' + ui.esc(sub.label) + '" aria-checked="false"><span>' + ui.esc(sub.label) + '</span>' + DR.icon('check') + '</button>';
+    });
+    ccWrap.querySelector('.menu__pop').innerHTML = popHtml;
+    ccWrap.hidden = false;
+    reapplySubtitlePref();
+  }
+
+  function reapplySubtitlePref() {
+    if (!curSubs.length) return;
+    var pref = store.getPref('subLang');
+    var chosen = 'off';
+    if (pref === 'off') {
+      chosen = 'off';
+    } else if (pref) {
+      for (var i = 0; i < curSubs.length; i++) {
+        if (curSubs[i].lang === pref || curSubs[i].label === pref) { chosen = String(i); break; }
+      }
+    }
+    if (chosen === 'off' && pref !== 'off') {
+      for (var j = 0; j < curSubs.length; j++) {
+        if (curSubs[j].isDefault) { chosen = String(j); break; }
+      }
+    }
+    selectSubtitle(chosen, false);
+  }
+
+  function selectSubtitle(val, savePref) {
+    curSubVal = val;
+    var activeIdx = val === 'off' ? -1 : parseInt(val, 10);
+    var tracks = video.textTracks;
+    for (var i = 0; i < tracks.length; i++) {
+      tracks[i].mode = (i === activeIdx) ? 'showing' : 'disabled';
+    }
+    var label = (activeIdx >= 0 && curSubs[activeIdx]) ? curSubs[activeIdx].label : '关闭';
+    if (ccMenu) ccMenu.setValue(val, label);
+    els['c-cc'].setAttribute('aria-pressed', activeIdx >= 0 ? 'true' : 'false');
+    if (savePref) {
+      var prefVal = (activeIdx >= 0 && curSubs[activeIdx])
+        ? (curSubs[activeIdx].lang || curSubs[activeIdx].label)
+        : 'off';
+      store.setPref('subLang', prefVal);
+      osd('subtitles', activeIdx >= 0 ? ('字幕：' + label) : '字幕已关闭');
+    }
+  }
+
+  /* ── A-B 循环与书签 ──────────────────────────────────────── */
+
+  function setLoopA() {
+    if (!cur || !cur.ok) return;
+    var t = video.currentTime || 0;
+    loopA = Math.max(0, Math.round(t * 10) / 10);
+    if (loopB !== null && loopB <= loopA) loopB = null;
+    renderPbarMarkers();
+    renderLoopControls();
+    osd('repeat', '起点 A ' + ui.fmtTime(loopA));
+  }
+
+  function setLoopB() {
+    if (!cur || !cur.ok) return;
+    var t = Math.round((video.currentTime || 0) * 10) / 10;
+    if (loopA === null) {
+      loopA = 0;
+    }
+    if (t <= loopA) {
+      ui.toast('终点 B 需要大于起点 A', { icon: 'repeat' });
+      return;
+    }
+    loopB = t;
+    renderPbarMarkers();
+    renderLoopControls();
+    osd('repeat', '循环 ' + ui.fmtTime(loopA) + ' – ' + ui.fmtTime(loopB));
+  }
+
+  function clearLoop() {
+    if (loopA === null && loopB === null) return;
+    loopA = null;
+    loopB = null;
+    renderPbarMarkers();
+    renderLoopControls();
+    osd('repeat', '已清除 A-B 循环');
+  }
+
+  function addBookmark() {
+    if (!cur || !cur.ok) return;
+    var t = video.currentTime || 0;
+    var label = '书签 ' + ui.fmtTime(t);
+    var item = store.addBookmark(cur.id, t, label);
+    if (!item) return;
+    osd('bookmark', '已添加书签 ' + ui.fmtTime(item.t));
+    ui.toast('已记录精彩时刻 ' + ui.fmtTime(item.t), {
+      icon: 'bookmark',
+      action: '撤销',
+      onAction: function () { if (cur) store.removeBookmark(cur.id, item.id); }
+    });
+  }
+
+  function renderPbarMarkers() {
+    var d = duration();
+    if (els.ploop) {
+      if (d > 0 && loopA !== null && loopB !== null && loopB > loopA) {
+        els.ploop.hidden = false;
+        els.ploop.style.left = ((loopA / d) * 100).toFixed(2) + '%';
+        els.ploop.style.width = (((loopB - loopA) / d) * 100).toFixed(2) + '%';
+      } else {
+        els.ploop.hidden = true;
+      }
+    }
+    if (els['pbar-marks']) {
+      if (!cur || !d) { els['pbar-marks'].innerHTML = ''; return; }
+      var html = '';
+      if (loopA !== null) {
+        html += '<i class="pbar__pin pbar__pin--loop" style="left:' + ui.clamp((loopA / d) * 100, 0, 100).toFixed(2) + '%" title="A"></i>';
+      }
+      if (loopB !== null) {
+        html += '<i class="pbar__pin pbar__pin--loop" style="left:' + ui.clamp((loopB / d) * 100, 0, 100).toFixed(2) + '%" title="B"></i>';
+      }
+      store.getBookmarks(cur.id).forEach(function (bm) {
+        var pct = ui.clamp((bm.t / d) * 100, 0, 100).toFixed(2);
+        html += '<i class="pbar__pin pbar__pin--bm" style="left:' + pct + '%" title="' + ui.esc(bm.label || ui.fmtTime(bm.t)) + '"></i>';
+      });
+      els['pbar-marks'].innerHTML = html;
+    }
+  }
+
+  function loopControlsHTML() {
+    var hasLoop = loopA !== null || loopB !== null;
+    return '<button class="chip chip--xs' + (loopA !== null ? ' is-active' : '') + '" type="button" data-act="loop-a" aria-pressed="' + (loopA !== null ? 'true' : 'false') + '" data-tip="设置 A 点" data-key="[">' +
+        DR.icon('repeat', 'ic--sm') + (loopA !== null ? 'A ' + ui.fmtTime(loopA) : '设 A') + '</button>' +
+      '<button class="chip chip--xs' + (loopB !== null ? ' is-active' : '') + '" type="button" data-act="loop-b" aria-pressed="' + (loopB !== null ? 'true' : 'false') + '" data-tip="设置 B 点" data-key="]">' +
+        (loopB !== null ? 'B ' + ui.fmtTime(loopB) : '设 B') + '</button>' +
+      (hasLoop ? '<button class="chip chip--xs" type="button" data-act="loop-clear" data-tip="清除循环" data-key="\\">清除</button>' : '');
+  }
+
+  function renderLoopControls() {
+    var box = document.getElementById('loop-bar');
+    if (box) box.innerHTML = loopControlsHTML();
+  }
+
+  function bookmarksHTML() {
+    if (!cur) return '';
+    var list = store.getBookmarks(cur.id);
+    if (!list.length) {
+      return '<span class="bm__empty">暂无书签，按 <kbd class="kbd">B</kbd> 或点右侧添加</span>';
+    }
+    return list.map(function (bm) {
+      return '<span class="bm__item">' +
+        '<button class="bm__jump" type="button" data-act="bm-jump" data-t="' + bm.t + '">' +
+          DR.icon('bookmark', 'ic--sm') + '<span class="num">' + ui.fmtTime(bm.t) + '</span>' +
+        '</button>' +
+        '<button class="bm__del" type="button" data-act="bm-del" data-bm-id="' + ui.esc(bm.id) + '" aria-label="删除书签">' + DR.icon('close', 'ic--sm') + '</button>' +
+      '</span>';
+    }).join('');
+  }
+
+  function renderBookmarkPanel() {
+    var listEl = document.getElementById('bm-list');
+    if (listEl) listEl.innerHTML = bookmarksHTML();
+  }
+
+  /* ── 移动端触摸手势（仅 touch 事件，不影响桌面鼠标） ──────── */
+
+  function isGestureExcluded(target) {
+    return !!(target && target.closest && target.closest('.ctl, .bigplay, .upnext, .stage__error, .menu__pop'));
+  }
+
+  function bindTouchGestures() {
+    stage.addEventListener('touchstart', function (e) {
+      if (!cur || !cur.ok || e.touches.length !== 1 || isGestureExcluded(e.target)) {
+        cancelTouchGesture();
+        return;
+      }
+      var t = e.touches[0];
+      var r = stage.getBoundingClientRect();
+      touch.active = true;
+      touch.id = t.identifier;
+      touch.startX = t.clientX - r.left;
+      touch.startY = t.clientY - r.top;
+      touch.startTime = performance.now();
+      touch.startVol = video.muted ? 0 : video.volume;
+      touch.startBright = brightness;
+      touch.mode = '';
+      touch.moved = false;
+      clearTimeout(touch.longTimer);
+      touch.longTimer = setTimeout(function () {
+        if (!touch.active || touch.moved || video.paused || !cur || !cur.ok) return;
+        touch.mode = 'boost';
+        touch.prevRate = video.playbackRate || 1;
+        video.playbackRate = 2;
+        stage.classList.add('is-speed-boost');
+        showStickyOsd('forward', '2× 倍速');
+      }, 450);
+    }, { passive: true });
+
+    stage.addEventListener('touchmove', function (e) {
+      if (!touch.active) return;
+      var t = findTouch(e.touches, touch.id);
+      if (!t) return;
+      var r = stage.getBoundingClientRect();
+      var x = t.clientX - r.left;
+      var y = t.clientY - r.top;
+      var dx = x - touch.startX;
+      var dy = y - touch.startY;
+
+      if (!touch.moved && (Math.abs(dx) > 10 || Math.abs(dy) > 10)) {
+        touch.moved = true;
+        clearTimeout(touch.longTimer);
+      }
+
+      if (touch.mode === 'boost') {
+        e.preventDefault();
+        return;
+      }
+
+      if (!touch.mode && Math.abs(dy) > 14 && Math.abs(dy) > Math.abs(dx) * 1.2) {
+        touch.mode = touch.startX < r.width / 2 ? 'bright' : 'vol';
+      }
+
+      if (touch.mode === 'bright') {
+        e.preventDefault();
+        brightness = ui.clamp(touch.startBright - dy / Math.max(120, r.height * 0.75), 0.3, 1.2);
+        stage.style.setProperty('--v-bright', brightness.toFixed(2));
+        showStickyOsd('sun', '亮度 ' + Math.round(brightness * 100) + '%');
+      } else if (touch.mode === 'vol') {
+        e.preventDefault();
+        var nextVol = ui.clamp(touch.startVol - dy / Math.max(120, r.height * 0.75), 0, 1);
+        setVolume(nextVol);
+        showStickyOsd(nextVol === 0 ? 'volume-mute' : 'volume', '音量 ' + Math.round(nextVol * 100) + '%');
+      }
+    }, { passive: false });
+
+    stage.addEventListener('touchend', function (e) {
+      if (!touch.active) return;
+      var wasMode = touch.mode;
+      var wasMoved = touch.moved;
+      var startX = touch.startX;
+      var r = stage.getBoundingClientRect();
+      var endedAt = performance.now();
+      var heldMs = endedAt - touch.startTime;
+
+      cancelTouchGesture();
+
+      if (wasMode === 'boost' || wasMode === 'vol' || wasMode === 'bright') {
+        suppressClickUntil = endedAt + 350;
+        clearTimeout(osdTimer);
+        osdTimer = setTimeout(function () { els.osd.classList.remove('is-on'); }, 520);
+        return;
+      }
+
+      if (!wasMoved && heldMs < 350) {
+        var zone = startX < r.width / 3 ? 'left' : (startX > (r.width * 2) / 3 ? 'right' : 'mid');
+        if (zone !== 'mid' && touch.lastTapZone === zone && (endedAt - touch.lastTapAt) < 320) {
+          e.preventDefault();
+          suppressClickUntil = endedAt + 380;
+          touch.lastTapAt = 0;
+          touch.lastTapZone = '';
+          seekBy(zone === 'left' ? -10 : 10);
+          return;
+        }
+        touch.lastTapAt = endedAt;
+        touch.lastTapZone = zone;
+      }
+    }, { passive: false });
+
+    stage.addEventListener('touchcancel', function () {
+      if (touch.active) {
+        cancelTouchGesture();
+        els.osd.classList.remove('is-on');
+      }
+    }, { passive: true });
+  }
+
+  function findTouch(list, id) {
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].identifier === id) return list[i];
+    }
+    return null;
+  }
+
+  function cancelTouchGesture() {
+    clearTimeout(touch.longTimer);
+    touch.longTimer = 0;
+    if (touch.mode === 'boost') {
+      touch.mode = '';
+      stage.classList.remove('is-speed-boost');
+      if (video) video.playbackRate = touch.prevRate || store.getPref('rate') || 1;
+      syncRateUI();
+      els.osd.classList.remove('is-on');
+    }
+    touch.active = false;
+    touch.id = null;
+    touch.mode = '';
+    touch.moved = false;
+  }
+
+  function showStickyOsd(icon, text) {
+    els.osd.innerHTML = DR.icon(icon) + '<span>' + ui.esc(text) + '</span>';
+    els.osd.classList.add('is-on');
+    clearTimeout(osdTimer);
   }
 
   function toggleFs() {
@@ -712,9 +1128,9 @@
   function poke() {
     stage.classList.add('show-ui');
     clearTimeout(idleTimer);
-    if (video.paused || drag || (speedMenu && speedMenu.isOpen())) return;
+    if (video.paused || drag || menuOpen()) return;
     idleTimer = setTimeout(function () {
-      if (video.paused || drag || (speedMenu && speedMenu.isOpen())) return;
+      if (video.paused || drag || menuOpen()) return;
       stage.classList.remove('show-ui');
     }, 2800);
   }
@@ -792,6 +1208,7 @@
           '</div>' +
           '<h1 class="pinfo__title">' + ui.esc(v.title) + '</h1>' +
           (v.summary ? '<p class="pinfo__summary">' + ui.esc(v.summary) + '</p>' : '') +
+          (v.tags && v.tags.length ? '<div class="pinfo__tags">' + v.tags.map(function (t) { return '<span class="ptag">#' + ui.esc(t) + '</span>'; }).join('') + '</div>' : '') +
         '</div>' +
         '<div class="pinfo__actions">' +
           '<button class="btn" type="button" data-act="fav" aria-pressed="' + (fav ? 'true' : 'false') + '" data-tip="收藏 / 取消收藏" data-key="S">' + DR.icon('heart') + '<span>' + (fav ? '已收藏' : '收藏') + '</span></button>' +
@@ -800,6 +1217,12 @@
           '<button class="btn btn--icon" type="button" data-act="copy" aria-label="复制直链" data-tip="复制直链">' + DR.icon('link') + '</button>' +
           '<a class="btn btn--icon" href="' + ui.esc(ui.safeUrl(v.url)) + '" target="_blank" rel="noopener" aria-label="在新标签页打开原文件" data-tip="在新标签页打开原文件">' + DR.icon('external') + '</a>' +
         '</div>' +
+      '</div>' +
+      '<div class="bm-strip glass glass--thin">' +
+        '<div class="bm-strip__loop" id="loop-bar">' + loopControlsHTML() + '</div>' +
+        '<span class="bm-strip__sep" aria-hidden="true"></span>' +
+        '<div class="bm-strip__list" id="bm-list">' + bookmarksHTML() + '</div>' +
+        '<button class="chip chip--xs bm-strip__add" type="button" data-act="bm-add" data-tip="添加精彩书签" data-key="B">' + DR.icon('bookmark', 'ic--sm') + '加书签</button>' +
       '</div>' +
       '<div class="specs">' + specs + '</div>' +
       '<div class="pinfo__file" title="文件路径">' + ui.esc(v.rel) + '</div>';
@@ -980,6 +1403,10 @@
         toggleFav(els.pinfo.querySelector('[data-act="fav"]'));
         return true;
       case 'a': case 'A': toggleAutoNext(); return true;
+      case '[': setLoopA(); return true;
+      case ']': setLoopB(); return true;
+      case '\\': clearLoop(); return true;
+      case 'b': case 'B': addBookmark(); return true;
       case '-': case '_': stepRate(-1); return true;
       case '=': case '+': stepRate(1); return true;
       case ',': frameStep(-1); return true;

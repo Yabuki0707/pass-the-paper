@@ -20,6 +20,18 @@
   gap: 8px;
 }
 
+.filters__chips--extra {
+  width: 100%;
+  order: 3;
+  padding-top: 2px;
+}
+
+.chip--tag {
+  font-size: var(--fs-xs);
+  height: 30px;
+  padding: 0 11px;
+}
+
 .filters__label {
   margin-right: 2px;
   font: 600 var(--fs-2xs)/1 var(--font-num);

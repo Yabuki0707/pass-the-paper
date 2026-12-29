@@ -69,7 +69,11 @@ public sealed class CliArgs
     private static bool IsValueFlag(string name) => name.ToLowerInvariant() switch
     {
         "config" or "dir" or "limit" or "only" or "tail" or "timeout"
-            or "lane" or "host" or "port" or "https-pfx" or "command" => true,
+            or "lane" or "host" or "port" or "https-pfx" or "command"
+            or "url" or "file" or "source" or "from-file"
+            or "pin" or "pwa-disguise" or "pwa-name"
+            or "out" or "crf" or "max-height" or "audio-bitrate" or "concurrency" or "report"
+            or "trash-dir" or "log" => true,
         _ => false,
     };
 

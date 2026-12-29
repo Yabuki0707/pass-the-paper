@@ -52,7 +52,8 @@ public sealed record TitleDryRunItem(
     string Title,
     string? Summary,
     bool FromCache,
-    bool IsDuplicateSibling);
+    bool IsDuplicateSibling,
+    List<string>? Tags = null);
 
 /// <summary>Execution options for <see cref="TitlePipeline"/>.</summary>
 public sealed class TitlePipelineOptions
@@ -114,7 +115,11 @@ public sealed class TitlePipelineResult
 }
 
 /// <summary>Parsed Vision LLM response payload.</summary>
-public sealed record ParsedTitleResponse(string Title, string Summary, IReadOnlyList<string> Evidence);
+public sealed record ParsedTitleResponse(
+    string Title,
+    string Summary,
+    IReadOnlyList<string> Evidence,
+    List<string>? Tags = null);
 
 /// <summary>Thrown on HTTP 401/403 so the batch aborts cleanly without burning quota.</summary>
 public sealed class TitleAuthException : Exception
@@ -136,6 +141,11 @@ public sealed class TitleAuthException : Exception
 public static class TitlePipeline
 {
     private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(200);
+    private static readonly Regex WhitespaceCollapse = new(@"\s+", RegexOptions.CultureInvariant, RegexTimeout);
+    private static readonly Regex BuiltInSeriesPrefixRegex = new(
+        @"^(?:(?:第\s*\d+\s*[期集话回章](?:\s*(?:预告|先导片?|花絮|番外|特别篇|加更|纯享|SP))?)|(?:(?:番外|特别篇|加更|纯享|预告|先导片?|花絮)(?:\s*第?\s*\d+\s*[期集话回章]?)?)|(?:S\d{1,2}E\d{1,3}(?:\s*(?:SP|OVA|Preview))?)|(?:(?:EP|SP)\s*\d{1,3}))(?=$|[\s_\-·:：、\[\]（）()【】])",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RegexTimeout);
     private static readonly double[] FallbackOffsetsSeconds = { -1.5, 1.5, -3.0 };
     private static readonly int[] RetryStatusCodes = { 429, 500, 502, 503, 504 };
     private static readonly HashSet<string> VideoExtensions = new(StringComparer.OrdinalIgnoreCase)
@@ -214,6 +224,8 @@ public static class TitlePipeline
         public string? Title { get; set; }
         public string? Summary { get; set; }
         public List<string> Evidence { get; set; } = new();
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public List<string>? Tags { get; set; }
         public int PromptVersion { get; set; }
         public string? Model { get; set; }
         public string? OriginalName { get; set; }
@@ -244,6 +256,8 @@ public static class TitlePipeline
         public string Title { get; set; } = "";
         public string Summary { get; set; } = "";
         public List<string> Evidence { get; set; } = new();
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public List<string>? Tags { get; set; }
         public string? Model { get; set; }
         public int PromptVersion { get; set; }
         public string UpdatedAt { get; set; } = "";
@@ -328,7 +342,13 @@ public static class TitlePipeline
                 ffprobePath = FfmpegLocator.FindTool("ffprobe", options.FfmpegDir);
             }
 
+            int maxTags = cfg.EnableTags ? Math.Clamp(cfg.MaxTags, 1, 32) : 0;
             string systemPrompt = ResolveSystemPrompt(cfg);
+            if (maxTags > 0)
+            {
+                systemPrompt +=
+                    $" Also include a \"tags\" key in the JSON object containing an array of up to {maxTags} concise multi-dimensional descriptive tags (e.g., topic, setting, format, mood), without '#' prefixes.";
+            }
             string userTemplate = ResolveUserPromptTemplate(cfg);
             var examples = ResolveExampleTitles(cfg);
             var delayAsync = options.DelayAsync ?? Task.Delay;
@@ -383,6 +403,8 @@ public static class TitlePipeline
                             Message: $"Built {sheets.Count} contact sheet(s)."));
 
                         string userPrompt = FormatUserPrompt(userTemplate, video, maxTitleLen, maxSummaryLen, examples);
+                        if (maxTags > 0)
+                            userPrompt += $"\nMax tags: {maxTags}";
                         var parsed = await CallVisionLlmWithRetryAsync(
                             httpClient,
                             cfg,
@@ -407,6 +429,7 @@ public static class TitlePipeline
                             Title = parsed.Title,
                             Summary = parsed.Summary,
                             Evidence = parsed.Evidence.ToList(),
+                            Tags = maxTags > 0 ? NormalizeTags(parsed.Tags, maxTags) : null,
                             PromptVersion = cfg.PromptVersion,
                             Model = cfg.Model,
                             OriginalName = video.FileName,
@@ -525,10 +548,15 @@ public static class TitlePipeline
             {
                 if (!string.Equals(rec.Status, "ok", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(rec.Title))
                     continue;
-                if (!summaries.TryGetValue(rec.ContentKey, out var existing)
+                SummaryRecord? existing = summaries.GetValueOrDefault(rec.ContentKey);
+                List<string>? mergedTags = rec.Tags is not null
+                    ? NormalizeTags(rec.Tags, int.MaxValue)
+                    : existing?.Tags;
+                if (existing is null
                     || existing.Title != rec.Title
                     || existing.Summary != (rec.Summary ?? "")
-                    || existing.PromptVersion != rec.PromptVersion)
+                    || existing.PromptVersion != rec.PromptVersion
+                    || !TagsEqual(existing.Tags, mergedTags))
                 {
                     summaries[rec.ContentKey] = new SummaryRecord
                     {
@@ -536,6 +564,7 @@ public static class TitlePipeline
                         Title = rec.Title!,
                         Summary = rec.Summary ?? "",
                         Evidence = rec.Evidence ?? new List<string>(),
+                        Tags = mergedTags is { Count: > 0 } ? mergedTags : null,
                         Model = rec.Model,
                         PromptVersion = rec.PromptVersion,
                         UpdatedAt = string.IsNullOrWhiteSpace(rec.UpdatedAt) ? UtcNowIso() : rec.UpdatedAt,
@@ -598,11 +627,16 @@ public static class TitlePipeline
                 continue;
             }
 
+            string stem = Path.GetFileNameWithoutExtension(video.FileName);
+            string? preservedPrefix = ExtractPreservedPrefix(stem, rules, cfg.PreserveSeriesPrefixes);
+            string finalTitle = ApplyPreservedPrefix(preservedPrefix, baseTitle, maxTitleLen);
+
             string suffix = isDupSibling && !string.IsNullOrWhiteSpace(options.DuplicateSuffix)
                 ? " " + SanitizeFileNameStem(options.DuplicateSuffix, 24)
                 : "";
 
-            string desiredName = ComposeTargetName(baseTitle, suffix, ext, maxTitleLen);
+            int effectiveMaxLen = Math.Max(maxTitleLen, preservedPrefix is { Length: > 0 } ? preservedPrefix.Length + 16 : maxTitleLen);
+            string desiredName = ComposeTargetName(finalTitle, suffix, ext, effectiveMaxLen);
             if (string.Equals(video.FileName, desiredName, StringComparison.Ordinal))
             {
                 skipped++;
@@ -617,7 +651,7 @@ public static class TitlePipeline
                 int n = 2;
                 while (true)
                 {
-                    string candidateName = ComposeTargetName(baseTitle, $"{suffix}-{n}", ext, maxTitleLen);
+                    string candidateName = ComposeTargetName(finalTitle, $"{suffix}-{n}", ext, effectiveMaxLen);
                     if (string.Equals(video.FileName, candidateName, StringComparison.Ordinal))
                     {
                         targetName = candidateName;
@@ -653,7 +687,8 @@ public static class TitlePipeline
                     rec.Title!,
                     rec.Summary,
                     FromCache: !newlyResolved.ContainsKey(video.ContentKey),
-                    IsDuplicateSibling: isDupSibling));
+                    IsDuplicateSibling: isDupSibling,
+                    Tags: rec.Tags is { Count: > 0 } ? new List<string>(rec.Tags) : null));
                 Emit(options, new TitleProgressEvent(
                     "dry_run",
                     UtcNowIso(),
@@ -726,8 +761,8 @@ public static class TitlePipeline
         };
     }
 
-    /// <summary>Parses strict Vision LLM JSON (strips optional markdown fences, validates title, clamps lengths).</summary>
-    public static ParsedTitleResponse ParseLlmJson(string rawContent, int maxTitleLength = 40, int maxSummaryLength = 80)
+    /// <summary>Parses strict Vision LLM JSON (strips optional markdown fences, validates title, clamps lengths and optional tags).</summary>
+    public static ParsedTitleResponse ParseLlmJson(string rawContent, int maxTitleLength = 40, int maxSummaryLength = 80, int maxTags = 0)
     {
         if (string.IsNullOrWhiteSpace(rawContent))
             throw new InvalidDataException("LLM returned empty content.");
@@ -774,8 +809,44 @@ public static class TitlePipeline
                 }
             }
 
-            return new ParsedTitleResponse(title, summary, evidence);
+            List<string>? tags = null;
+            if (maxTags > 0)
+            {
+                var rawTags = new List<string>();
+                if (TryGetPropertyIgnoreCase(root, "tags", out var tagsEl) && tagsEl.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var item in tagsEl.EnumerateArray())
+                    {
+                        if (item.ValueKind == JsonValueKind.String && item.GetString() is { } s)
+                            rawTags.Add(s);
+                    }
+                }
+                tags = NormalizeTags(rawTags, maxTags);
+            }
+
+            return new ParsedTitleResponse(title, summary, evidence, tags);
         }
+    }
+
+    /// <summary>Trims, strips leading '#', normalizes whitespace, deduplicates case-insensitively, and caps tags.</summary>
+    public static List<string> NormalizeTags(IEnumerable<string>? rawTags, int maxTags)
+    {
+        var result = new List<string>();
+        if (rawTags is null || maxTags <= 0)
+            return result;
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string raw in rawTags)
+        {
+            if (result.Count >= maxTags) break;
+            if (string.IsNullOrWhiteSpace(raw)) continue;
+            string cleaned = NormalizeWhitespace(raw.Trim().TrimStart('#'));
+            cleaned = TruncateSafe(cleaned, 32);
+            if (string.IsNullOrEmpty(cleaned)) continue;
+            if (seen.Add(cleaned))
+                result.Add(cleaned);
+        }
+        return result;
     }
 
     /// <summary>Computes lower-region-weighted frame-to-frame motion scores on raw 8-bit grayscale frames.</summary>
@@ -970,8 +1041,9 @@ public static class TitlePipeline
 
                 if (resp.IsSuccessStatusCode)
                 {
+                    int maxTags = cfg.EnableTags ? Math.Clamp(cfg.MaxTags, 1, 32) : 0;
                     string assistantText = ExtractAssistantContent(respBody);
-                    return ParseLlmJson(assistantText, maxTitleLen, maxSummaryLen);
+                    return ParseLlmJson(assistantText, maxTitleLen, maxSummaryLen, maxTags);
                 }
 
                 if (Array.IndexOf(RetryStatusCodes, status) >= 0 && attempt < maxAttempts)
@@ -1306,6 +1378,63 @@ public static class TitlePipeline
         return null;
     }
 
+    private static string? ExtractPreservedPrefix(
+        string fileStem,
+        IReadOnlyList<CompiledNamingRule> rules,
+        bool preserveSeriesPrefixes)
+    {
+        if (string.IsNullOrWhiteSpace(fileStem)) return null;
+        string trimmedStem = fileStem.Trim();
+
+        // 1. User-configured naming rules marked PreservePrefix = true take precedence.
+        foreach (var rule in rules)
+        {
+            if (!rule.Config.PreservePrefix) continue;
+            Match m;
+            try { m = rule.Regex.Match(trimmedStem); }
+            catch (RegexMatchTimeoutException) { continue; }
+            if (!m.Success) continue;
+
+            string raw = m.Value.Trim().TrimEnd('_', '-', '·', ':', '：', '、');
+            string clean = SanitizeFileNameStem(raw, 28);
+            if (!string.IsNullOrWhiteSpace(clean))
+                return clean;
+        }
+
+        // 2. Built-in neutral series/episode/extra prefixes (never touches plain numeric prefixes like 02_clip).
+        if (preserveSeriesPrefixes)
+        {
+            try
+            {
+                var m = BuiltInSeriesPrefixRegex.Match(trimmedStem);
+                if (m.Success)
+                {
+                    string clean = SanitizeFileNameStem(m.Value.Trim(), 28);
+                    if (!string.IsNullOrWhiteSpace(clean))
+                        return clean;
+                }
+            }
+            catch (RegexMatchTimeoutException) { }
+        }
+
+        return null;
+    }
+
+    private static string ApplyPreservedPrefix(string? prefix, string baseTitle, int maxTitleLength)
+    {
+        if (string.IsNullOrWhiteSpace(prefix))
+            return baseTitle;
+
+        string normPrefix = WhitespaceCollapse.Replace(prefix.Trim(), "");
+        string normTitle = WhitespaceCollapse.Replace(baseTitle.Trim(), "");
+        if (normTitle.StartsWith(normPrefix, StringComparison.OrdinalIgnoreCase))
+            return baseTitle;
+
+        int remaining = Math.Max(8, maxTitleLength - prefix.Length - 1);
+        string body = TruncateSafe(baseTitle, remaining).TrimEnd('.', ' ');
+        return string.IsNullOrEmpty(body) ? prefix : $"{prefix} {body}";
+    }
+
     private static string GetGroupValue(Match m, int groupIdx)
         => groupIdx > 0 && groupIdx < m.Groups.Count ? m.Groups[groupIdx].Value.Trim() : "";
 
@@ -1596,6 +1725,19 @@ public static class TitlePipeline
         {
             // Best-effort temp cleanup.
         }
+    }
+
+    private static bool TagsEqual(IReadOnlyList<string>? a, IReadOnlyList<string>? b)
+    {
+        int ac = a?.Count ?? 0;
+        int bc = b?.Count ?? 0;
+        if (ac != bc) return false;
+        for (int i = 0; i < ac; i++)
+        {
+            if (!string.Equals(a![i], b![i], StringComparison.Ordinal))
+                return false;
+        }
+        return true;
     }
 
     private static string UtcNowIso() => DateTimeOffset.UtcNow.ToString("o", CultureInfo.InvariantCulture);

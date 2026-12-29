@@ -21,6 +21,80 @@
     try { return decodeURIComponent(s); } catch (e) { return s; }
   }
 
+  var DISGUISE_PRESETS = {
+    calculator: { title: '计算器', label: '计算器' },
+    notes: { title: '备忘录', label: '备忘录' },
+    reader: { title: '阅读', label: '阅读' }
+  };
+
+  var lastBaseTitle = '拿我纸来 · 本地视频库';
+  var disguiseMenu = null;
+
+  function activeDisguise() {
+    var d = store.getPref('disguise') || 'auto';
+    return (d === 'none' || d === 'calculator' || d === 'notes' || d === 'reader') ? d : 'auto';
+  }
+
+  /** 应用页面标题，伪装模式下不泄露片名 */
+  DR.applyTitle = function (baseTitle) {
+    if (typeof baseTitle === 'string' && baseTitle) lastBaseTitle = baseTitle;
+    var mode = activeDisguise();
+    document.title = DISGUISE_PRESETS[mode] ? DISGUISE_PRESETS[mode].title : lastBaseTitle;
+  };
+
+  function applyDisguise(mode) {
+    if (mode !== 'auto' && mode !== 'none' && !DISGUISE_PRESETS[mode]) mode = 'auto';
+    var favEl = document.getElementById('app-favicon');
+    var manEl = document.getElementById('app-manifest');
+    if (favEl) favEl.href = mode === 'auto' ? 'icon.svg' : ('icon.svg?preset=' + encodeURIComponent(mode));
+    if (manEl) manEl.href = mode === 'auto' ? 'manifest.webmanifest' : ('manifest.webmanifest?preset=' + encodeURIComponent(mode));
+    DR.applyTitle();
+    if (disguiseMenu) {
+      var lbl = mode === 'auto' ? '跟随服务' : mode === 'none' ? '正常' : DISGUISE_PRESETS[mode].label;
+      disguiseMenu.setValue(mode, lbl);
+    }
+  }
+
+  function clearSwCaches() {
+    var tasks = [];
+    if ('caches' in window && caches.keys) {
+      tasks.push(
+        caches.keys().then(function (keys) {
+          return Promise.all(keys.filter(function (k) { return k.indexOf('nwzl-shell-') === 0; }).map(function (k) { return caches.delete(k); }));
+        }).catch(function () {})
+      );
+    }
+    if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
+      try { navigator.serviceWorker.controller.postMessage({ type: 'NWZL_CLEAR_CACHE' }); } catch (e) { /* 忽略 */ }
+    }
+    return Promise.all(tasks);
+  }
+
+  function lockAndLogout() {
+    clearSwCaches().then(function () {
+      return fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
+    }).then(function (resp) {
+      return resp.ok ? resp.json() : { ok: false };
+    }).then(function (body) {
+      if (body && body.pinEnabled) {
+        location.replace('/pin');
+      } else {
+        ui.toast('未启用访问口令，已清理本地缓存', { icon: 'lock' });
+      }
+    }).catch(function () {
+      ui.toast('锁定请求失败，请检查服务状态', { icon: 'alert' });
+    });
+  }
+
+  function registerServiceWorker() {
+    if (!('serviceWorker' in navigator)) return;
+    var okHost = location.hostname === 'localhost' || location.hostname === '127.0.0.1' || location.hostname === '[::1]';
+    if (location.protocol !== 'https:' && !okHost) return;
+    navigator.serviceWorker.register('sw.js').catch(function () {
+      // 非 HTTPS 局域网或浏览器限制时静默降级
+    });
+  }
+
   function parseHash() {
     var h = location.hash.replace(/^#/, '') || '/';
     var qi = h.indexOf('?');
@@ -37,7 +111,11 @@
         view: p.get('view') || store.getPref('view') || 'all',
         src: p.get('src') || store.getPref('src') || 'all',
         q: p.get('q') || '',
-        sort: p.get('sort') || store.getPref('sort') || 'default'
+        sort: p.get('sort') || store.getPref('sort') || 'default',
+        unseen: p.get('unseen') === '1',
+        hd4k: p.get('q4k') === '1',
+        hevc: p.get('hevc') === '1',
+        tag: p.get('tag') || ''
       }
     };
   }
@@ -67,7 +145,7 @@
     } else {
       DR.player.close();
       switchView('home');
-      document.title = (data.libraryName || '拿我纸来') + ' · 本地视频库';
+      DR.applyTitle((data.libraryName || '拿我纸来') + ' · 本地视频库');
       DR.home.setState(r.state, true);
       DR.home.syncUrl();
       DR.home.enter();
@@ -149,6 +227,20 @@
     els.btnBlur.addEventListener('click', toggleBlur);
     els.btnKeys.addEventListener('click', function () { ui.toggleShortcuts(); });
 
+    if (els.disguiseMenu) {
+      disguiseMenu = ui.menu(els.disguiseMenu, function (val) {
+        if (val === 'logout') {
+          applyDisguise(activeDisguise());
+          lockAndLogout();
+          return;
+        }
+        store.setPref('disguise', val);
+        applyDisguise(val);
+        var label = val === 'auto' ? '跟随服务默认' : val === 'none' ? '正常标题与图标' : DISGUISE_PRESETS[val].label;
+        ui.toast('伪装已切换：' + label, { icon: 'shield' });
+      });
+    }
+
     window.addEventListener('scroll', function () {
       els.topbar.classList.toggle('is-scrolled', window.scrollY > 6);
     }, { passive: true });
@@ -173,7 +265,10 @@
     switch (e.key) {
       case '/': e.preventDefault(); focusSearch(); return;
       case '?': e.preventDefault(); ui.toggleShortcuts(); return;
-      case 'b': case 'B': toggleBlur(); return;
+      case 'b': case 'B':
+        if (route.view === 'player' && !e.shiftKey) break;
+        toggleBlur();
+        return;
       case 'r': case 'R': if (data.loaded) randomPlay(); return;
     }
 
@@ -198,7 +293,7 @@
   function applyBranding() {
     var cn = data.libraryName || '拿我纸来';
     var en = data.librarySubtitle || 'NWZL';
-    document.title = cn + ' · 本地视频库';
+    DR.applyTitle(cn + ' · 本地视频库');
     var brand = document.querySelector('.brand');
     if (brand) brand.setAttribute('aria-label', cn + ' 首页');
     var cnEl = document.querySelector('.brand__cn');
@@ -220,13 +315,21 @@
     els.searchClear = document.getElementById('search-clear');
     els.btnRandom = document.getElementById('btn-random');
     els.btnBlur = document.getElementById('btn-blur');
+    els.disguiseMenu = document.getElementById('disguise-menu');
     els.btnKeys = document.getElementById('btn-keys');
 
     DR.home.mount();
     bindTopbar();
     applyBlur(store.getPref('blur'));
-    store.on('pref', function (e) { if (e && e.key === 'blur') applyBlur(e.value); });
+    applyDisguise(activeDisguise());
+    store.on('pref', function (e) {
+      if (!e) return;
+      if (e.key === 'blur') applyBlur(e.value);
+      else if (e.key === 'disguise') applyDisguise(e.value);
+    });
+    store.on('sync', function () { applyDisguise(activeDisguise()); });
     syncSearchUI();
+    registerServiceWorker();
 
     document.addEventListener('keydown', onKeyDown);
     window.addEventListener('pagehide', function () { DR.player.flush(); });

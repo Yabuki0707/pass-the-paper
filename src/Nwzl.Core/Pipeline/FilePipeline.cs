@@ -2,6 +2,7 @@ using Nwzl.Core.Download;
 using Nwzl.Core.Lanes;
 using Nwzl.Core.Monitor;
 using Nwzl.Core.PikPak;
+using Nwzl.Core.Sources;
 
 namespace Nwzl.Core.Pipeline;
 
@@ -59,7 +60,7 @@ public sealed class PikPakGateway : IPikPakGateway
 /// </summary>
 public sealed class FilePipeline
 {
-    private readonly IPikPakGateway _gateway;
+    private readonly IPikPakGateway? _gateway;
     private readonly IBlockFetcher _fetcher;
     private readonly PipelineState _state;
     private readonly string _outDir;
@@ -81,8 +82,16 @@ public sealed class FilePipeline
         LaneRegistry? registry = null, Nwzl.Core.Common.IClock? clock = null,
         int maxLinkRefresh = 5, int maxAttemptsPerBlock = 4, RenameMap? renameMap = null,
         DuplicateMap? duplicates = null, DownloadMonitor? monitor = null)
+        : this(fetcher, state, outDir, registry, clock, maxLinkRefresh, maxAttemptsPerBlock, renameMap, duplicates, monitor)
     {
-        _gateway = gateway;
+        _gateway = gateway ?? throw new ArgumentNullException(nameof(gateway));
+    }
+
+    public FilePipeline(IBlockFetcher fetcher, PipelineState state, string outDir,
+        LaneRegistry? registry = null, Nwzl.Core.Common.IClock? clock = null,
+        int maxLinkRefresh = 5, int maxAttemptsPerBlock = 4, RenameMap? renameMap = null,
+        DuplicateMap? duplicates = null, DownloadMonitor? monitor = null)
+    {
         _fetcher = fetcher;
         _state = state;
         _outDir = outDir;
@@ -112,58 +121,187 @@ public sealed class FilePipeline
         return results;
     }
 
+    /// <summary>
+    /// Downloads items resolved through an <see cref="IDownloadSource"/> using the same multi-lane
+    /// <see cref="BlockScheduler"/>, <see cref="DownloadState"/>, <see cref="LaneRegistry"/>,
+    /// <see cref="DownloadMonitor"/>, rename/duplicate skip checks, and link-refresh loop.
+    /// Note: <see cref="IBlockFetcher"/> does not currently accept per-request custom headers from
+    /// <see cref="ResolvedDownload.Headers"/>.
+    /// </summary>
+    public async Task<IReadOnlyList<FileResult>> RunAsync(
+        IDownloadSource source,
+        IReadOnlyList<SourceItem> items,
+        CancellationToken ct,
+        Action<FileResult>? onResult = null)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(items);
+        Directory.CreateDirectory(_outDir);
+        var results = new List<FileResult>();
+        foreach (var item in items)
+        {
+            if (ct.IsCancellationRequested) break;
+            var r = await ProcessSourceItemAsync(source, item, ct).ConfigureAwait(false);
+            results.Add(r);
+            onResult?.Invoke(r);
+            if (r.Outcome is FileOutcome.QuotaExhausted or FileOutcome.AuthExpired) break;
+        }
+        return results;
+    }
+
+    /// <summary>Processes a single <see cref="SourceItem"/> through <paramref name="source"/> and the block downloader.</summary>
+    public async Task<FileResult> ProcessSourceItemAsync(IDownloadSource source, SourceItem item, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(item);
+        Directory.CreateDirectory(_outDir);
+
+        string[] ancestors = item.Ancestors ?? Array.Empty<string>();
+        var provisional = new ShareFile(item.Id, item.Name, item.Size, ancestors);
+        var rec = _state.GetOrAdd(item.Id, item.Name, item.Size);
+
+        // Pre-resolve skip checks when filename and size are already known.
+        if (item.Size > 0 && !string.IsNullOrWhiteSpace(item.Name))
+        {
+            OnFileStart?.Invoke(provisional);
+            string preDest = Path.Combine(_outDir, SafeName(item.Name));
+            var skipped = await TrySkipBeforeDownloadAsync(provisional, rec, preDest, TryDeleteOwnAsync, ct).ConfigureAwait(false);
+            if (skipped is not null) return skipped;
+        }
+
+        SourceItem effectiveItem = item;
+        if (!string.IsNullOrEmpty(rec.OwnId) &&
+            (item.Metadata is null || !item.Metadata.Keys.Any(k => string.Equals(k, "ownId", StringComparison.OrdinalIgnoreCase))))
+        {
+            var meta = item.Metadata is null
+                ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                : new Dictionary<string, string>(item.Metadata, StringComparer.OrdinalIgnoreCase);
+            meta["ownId"] = rec.OwnId;
+            effectiveItem = item with { Metadata = meta };
+        }
+
+        try
+        {
+            var current = await source.ResolveAsync(effectiveItem, ct).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(current.Url))
+            {
+                await TryReleaseSourceAsync(source, effectiveItem, current, ct).ConfigureAwait(false);
+                return Fail(provisional, "source returned empty download URL");
+            }
+
+            string fileName = !string.IsNullOrWhiteSpace(current.FileName)
+                ? current.FileName
+                : (!string.IsNullOrWhiteSpace(item.Name) ? item.Name : "download");
+            long size = current.Size > 0 ? current.Size : item.Size;
+            var file = new ShareFile(item.Id, fileName, size, ancestors);
+
+            if (string.IsNullOrEmpty(rec.Name) || rec.Size == 0)
+            {
+                rec.Name = fileName;
+                if (size > 0) rec.Size = size;
+            }
+            if (item.Size <= 0 || string.IsNullOrWhiteSpace(item.Name))
+                OnFileStart?.Invoke(file);
+
+            string dest = Path.Combine(_outDir, SafeName(fileName));
+            if (size > 0 && (item.Size <= 0 || string.IsNullOrWhiteSpace(item.Name) || !string.Equals(fileName, item.Name, StringComparison.Ordinal)))
+            {
+                var skipped = await TrySkipBeforeDownloadAsync(file, rec, dest, async (oldOwnId, token) =>
+                {
+                    await TryDeleteOwnAsync(oldOwnId, token).ConfigureAwait(false);
+                }, ct).ConfigureAwait(false);
+                if (skipped is not null)
+                {
+                    await TryReleaseSourceAsync(source, effectiveItem, current, ct).ConfigureAwait(false);
+                    return skipped;
+                }
+            }
+
+            if (size <= 0)
+            {
+                await TryReleaseSourceAsync(source, effectiveItem, current, ct).ConfigureAwait(false);
+                return Fail(file, "resolved download size is unknown");
+            }
+
+            if (!current.SupportsRange)
+            {
+                await TryReleaseSourceAsync(source, effectiveItem, current, ct).ConfigureAwait(false);
+                return Fail(file, "source does not support HTTP range requests");
+            }
+
+            if (!string.IsNullOrEmpty(current.Handle))
+            {
+                rec.OwnId = current.Handle;
+                _state.Save();
+            }
+
+            return await DownloadWithRefreshAsync(
+                file,
+                rec,
+                dest,
+                current.Url,
+                async token =>
+                {
+                    ResolvedDownload? refreshed;
+                    try
+                    {
+                        refreshed = await source.RefreshAsync(effectiveItem, current, token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (token.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        return (null, ex.Message);
+                    }
+
+                    if (refreshed is null || string.IsNullOrWhiteSpace(refreshed.Url))
+                        return (null, "link refresh unavailable");
+                    if (!refreshed.SupportsRange)
+                        return (null, "source does not support HTTP range requests");
+
+                    current = refreshed;
+                    if (!string.IsNullOrEmpty(refreshed.Handle))
+                    {
+                        rec.OwnId = refreshed.Handle;
+                        _state.Save();
+                    }
+                    return (refreshed.Url, null);
+                },
+                token => TryReleaseSourceAsync(source, effectiveItem, current, token),
+                ct).ConfigureAwait(false);
+        }
+        catch (PikPakApiException ex) when (ex.IsAuthError)
+        {
+            _state.Save();
+            return new FileResult(provisional, FileOutcome.AuthExpired, ex.Message, ex.ErrorCode);
+        }
+        catch (PikPakApiException ex) when (ex.IsQuotaExceeded)
+        {
+            _state.Save();
+            return new FileResult(provisional, FileOutcome.QuotaExhausted, ex.Message, ex.ErrorCode);
+        }
+        catch (PikPakApiException ex)
+        {
+            _state.Save();
+            return Fail(provisional, ex.Message, ex.ErrorCode);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _state.Save();
+            return Fail(provisional, ex.Message);
+        }
+    }
+
     private async Task<FileResult> ProcessAsync(string shareId, ShareFile f, CancellationToken ct)
     {
+        var gateway = _gateway ?? throw new InvalidOperationException("PikPak gateway is not configured for ShareFile runs.");
         string dest = Path.Combine(_outDir, SafeName(f.Name));
         var rec = _state.GetOrAdd(f.Id, f.Name, f.Size);
 
-        // 1. 已完成（同名文件存在且完整；残留的 dlstate 若显示块全满也算完成，清掉残留）
-        if (IsCompletedOnDisk(dest, f.Size))
-        {
-            if (!string.IsNullOrEmpty(rec.OwnId))
-            {
-                await TryDeleteOwnAsync(rec.OwnId, ct).ConfigureAwait(false);
-                rec.OwnId = null;
-            }
-            rec.Status = "done";
-            _state.Save();
-            return new FileResult(f, FileOutcome.Skipped);
-        }
-
-        // 1b. 被标题流水线改过名：rename-log 里有 old→new，且新名的文件已在磁盘上
-        var renamed = _renameMap?.Resolve(Path.GetFileName(_outDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)), f.Name);
-        if (renamed is not null)
-        {
-            string renamedPath = Path.Combine(_outDir, SafeName(renamed));
-            if (IsCompletedOnDisk(renamedPath, f.Size))
-            {
-                if (!string.IsNullOrEmpty(rec.OwnId))
-                {
-                    await TryDeleteOwnAsync(rec.OwnId, ct).ConfigureAwait(false);
-                    rec.OwnId = null;
-                }
-                rec.Status = "done";
-                _state.Save();
-                return new FileResult(f, FileOutcome.Skipped);
-            }
-        }
-
-        // 1c. 分享内重复文件：同一内容在分享里有多个 fileId（服务端 hash 相同 + 整文件 SHA-1 验证）。
-        // 主 fileId 已完成时直接跳过，并清掉本项的残件（半成品/断点/restore 副本），不浪费流量和时间。
-        if (_duplicates is not null && _duplicates.TryGetPrimary(f.Id, out var primaryId)
-            && _state.Files.TryGetValue(primaryId, out var primaryRec) && primaryRec.Status == "done")
-        {
-            if (!string.IsNullOrEmpty(rec.OwnId))
-            {
-                await TryDeleteOwnAsync(rec.OwnId, ct).ConfigureAwait(false);
-                rec.OwnId = null;
-            }
-            TryDeleteFile(dest);
-            TryDeleteFile(dest + ".dlstate.json");
-            rec.Status = "done";
-            _state.Save();
-            return new FileResult(f, FileOutcome.Skipped);
-        }
+        var skipped = await TrySkipBeforeDownloadAsync(f, rec, dest, TryDeleteOwnAsync, ct).ConfigureAwait(false);
+        if (skipped is not null) return skipped;
 
         try
         {
@@ -176,7 +314,7 @@ public sealed class FilePipeline
             {
                 try
                 {
-                    url = await _gateway.GetUrlAsync(ownId, f.Size, ct).ConfigureAwait(false);
+                    url = await gateway.GetUrlAsync(ownId, f.Size, ct).ConfigureAwait(false);
                 }
                 catch (PikPakApiException ex) when (ex.IsFileNotFound)
                 {
@@ -196,76 +334,42 @@ public sealed class FilePipeline
                     rec.OwnId = null;
                     _state.Save();
                 }
-                ownId = await _gateway.RestoreAsync(shareId, f.Id, f.Ancestors, ct).ConfigureAwait(false);
+                ownId = await gateway.RestoreAsync(shareId, f.Id, f.Ancestors, ct).ConfigureAwait(false);
                 rec.OwnId = ownId;
                 _state.Save();
-                url = await _gateway.GetUrlAsync(ownId, f.Size, ct).ConfigureAwait(false);
+                url = await gateway.GetUrlAsync(ownId, f.Size, ct).ConfigureAwait(false);
                 if (url is null)
                     return Fail(f, "no web_content_link after restore");
             }
 
             // 3. Multi-block download with link refresh on LinkExpiredException.
             bool retriedMissingCopy = hadCachedOwnId && (clearedStaleOwnId || rec.OwnId != ownId);
-            for (int attempt = 1; attempt <= _maxLinkRefresh; attempt++)
-            {
-                var state = DownloadState.Load(dest + ".dlstate.json", f.Size)
-                            ?? DownloadState.Create(f.Size, TotalConns());
-                using var target = new FileBlockTarget(dest, f.Size);
-                var scheduler = new BlockScheduler(_fetcher, _registry, _clock, target, _maxAttemptsPerBlock, _monitor);
-                using var saveCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                var saver = SaveLoopAsync(state, dest + ".dlstate.json", saveCts.Token);
-                try
+            return await DownloadWithRefreshAsync(
+                f,
+                rec,
+                dest,
+                url,
+                async token =>
                 {
-                    await scheduler.RunAsync(url, state, ct, OnProgress).ConfigureAwait(false);
-                    // Stop saver loop before removing .dlstate.json so it cannot rewrite the deleted file.
-                    if (state.IsComplete && File.Exists(dest) && new FileInfo(dest).Length == f.Size)
-                    {
-                        saveCts.Cancel();
-                        try { await saver.ConfigureAwait(false); } catch { }
-                        TryDeleteFile(dest + ".dlstate.json");
-                        rec.Status = "done";
-                        rec.OwnId = null;
-                        _state.Save();
-                        await TryDeleteOwnAsync(ownId, ct).ConfigureAwait(false);
-                        return new FileResult(f, FileOutcome.Done);
-                    }
-                    state.Save(dest + ".dlstate.json");
-                }
-                catch (LinkExpiredException)
-                {
-                    state.Save(dest + ".dlstate.json");
-                    string? fresh = null;
+                    string? fresh;
                     try
                     {
-                        fresh = await _gateway.GetUrlAsync(ownId, f.Size, ct).ConfigureAwait(false);
+                        fresh = await gateway.GetUrlAsync(ownId, f.Size, token).ConfigureAwait(false);
                     }
                     catch (PikPakApiException ex) when (ex.IsFileNotFound && !retriedMissingCopy)
                     {
                         retriedMissingCopy = true;
                         rec.OwnId = null;
                         _state.Save();
-                        ownId = await _gateway.RestoreAsync(shareId, f.Id, f.Ancestors, ct).ConfigureAwait(false);
+                        ownId = await gateway.RestoreAsync(shareId, f.Id, f.Ancestors, token).ConfigureAwait(false);
                         rec.OwnId = ownId;
                         _state.Save();
-                        fresh = await _gateway.GetUrlAsync(ownId, f.Size, ct).ConfigureAwait(false);
+                        fresh = await gateway.GetUrlAsync(ownId, f.Size, token).ConfigureAwait(false);
                     }
-                    if (fresh is null) return Fail(f, "own copy disappeared");
-                    url = fresh;
-                    await Task.Delay(1000, ct).ConfigureAwait(false);
-                    continue;
-                }
-                catch (BlocksFailedException bfex)
-                {
-                    state.Save(dest + ".dlstate.json");
-                    return Fail(f, bfex.Message);
-                }
-                finally
-                {
-                    saveCts.Cancel();
-                    try { await saver.ConfigureAwait(false); } catch { }
-                }
-            }
-            return Fail(f, "link refresh attempts exhausted");
+                    return fresh is null ? (null, "own copy disappeared") : (fresh, null);
+                },
+                token => TryDeleteOwnAsync(ownId, token),
+                ct).ConfigureAwait(false);
         }
         catch (PikPakApiException ex) when (ex.IsAuthError)
         {
@@ -290,6 +394,128 @@ public sealed class FilePipeline
         }
     }
 
+    private async Task<FileResult?> TrySkipBeforeDownloadAsync(
+        ShareFile f,
+        FileRecord rec,
+        string dest,
+        Func<string, CancellationToken, Task> releaseOwnId,
+        CancellationToken ct)
+    {
+        // 1. 已完成（同名文件存在且完整；残留的 dlstate 若显示块全满也算完成，清掉残留）
+        if (IsCompletedOnDisk(dest, f.Size))
+        {
+            if (!string.IsNullOrEmpty(rec.OwnId))
+            {
+                await releaseOwnId(rec.OwnId, ct).ConfigureAwait(false);
+                rec.OwnId = null;
+            }
+            rec.Status = "done";
+            _state.Save();
+            return new FileResult(f, FileOutcome.Skipped);
+        }
+
+        // 1b. 被标题流水线改过名：rename-log 里有 old→new，且新名的文件已在磁盘上
+        var renamed = _renameMap?.Resolve(Path.GetFileName(_outDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)), f.Name);
+        if (renamed is not null)
+        {
+            string renamedPath = Path.Combine(_outDir, SafeName(renamed));
+            if (IsCompletedOnDisk(renamedPath, f.Size))
+            {
+                if (!string.IsNullOrEmpty(rec.OwnId))
+                {
+                    await releaseOwnId(rec.OwnId, ct).ConfigureAwait(false);
+                    rec.OwnId = null;
+                }
+                rec.Status = "done";
+                _state.Save();
+                return new FileResult(f, FileOutcome.Skipped);
+            }
+        }
+
+        // 1c. 分享内重复文件：同一内容在分享里有多个 fileId（服务端 hash 相同 + 整文件 SHA-1 验证）。
+        // 主 fileId 已完成时直接跳过，并清掉本项的残件（半成品/断点/restore 副本），不浪费流量和时间。
+        if (_duplicates is not null && _duplicates.TryGetPrimary(f.Id, out var primaryId)
+            && _state.Files.TryGetValue(primaryId, out var primaryRec) && primaryRec.Status == "done")
+        {
+            if (!string.IsNullOrEmpty(rec.OwnId))
+            {
+                await releaseOwnId(rec.OwnId, ct).ConfigureAwait(false);
+                rec.OwnId = null;
+            }
+            TryDeleteFile(dest);
+            TryDeleteFile(dest + ".dlstate.json");
+            rec.Status = "done";
+            _state.Save();
+            return new FileResult(f, FileOutcome.Skipped);
+        }
+
+        return null;
+    }
+
+    private async Task<FileResult> DownloadWithRefreshAsync(
+        ShareFile f,
+        FileRecord rec,
+        string dest,
+        string url,
+        Func<CancellationToken, Task<(string? Url, string? Error)>> refreshUrl,
+        Func<CancellationToken, Task> onCompleted,
+        CancellationToken ct)
+    {
+        for (int attempt = 1; attempt <= _maxLinkRefresh; attempt++)
+        {
+            var state = DownloadState.Load(dest + ".dlstate.json", f.Size)
+                        ?? DownloadState.Create(f.Size, TotalConns());
+            using var target = new FileBlockTarget(dest, f.Size);
+            var scheduler = new BlockScheduler(_fetcher, _registry, _clock, target, _maxAttemptsPerBlock, _monitor);
+            using var saveCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var saver = SaveLoopAsync(state, dest + ".dlstate.json", saveCts.Token);
+            try
+            {
+                await scheduler.RunAsync(url, state, ct, OnProgress).ConfigureAwait(false);
+                // Stop saver loop before removing .dlstate.json so it cannot rewrite the deleted file.
+                if (state.IsComplete && File.Exists(dest) && new FileInfo(dest).Length == f.Size)
+                {
+                    saveCts.Cancel();
+                    try { await saver.ConfigureAwait(false); } catch { }
+                    TryDeleteFile(dest + ".dlstate.json");
+                    rec.Status = "done";
+                    rec.OwnId = null;
+                    _state.Save();
+                    await onCompleted(ct).ConfigureAwait(false);
+                    return new FileResult(f, FileOutcome.Done);
+                }
+                state.Save(dest + ".dlstate.json");
+            }
+            catch (LinkExpiredException)
+            {
+                state.Save(dest + ".dlstate.json");
+                var (fresh, failError) = await refreshUrl(ct).ConfigureAwait(false);
+                if (fresh is null) return Fail(f, failError ?? "own copy disappeared");
+                url = fresh;
+                await Task.Delay(1000, ct).ConfigureAwait(false);
+                continue;
+            }
+            catch (BlocksFailedException bfex)
+            {
+                state.Save(dest + ".dlstate.json");
+                return Fail(f, bfex.Message);
+            }
+            finally
+            {
+                saveCts.Cancel();
+                try { await saver.ConfigureAwait(false); } catch { }
+            }
+        }
+        return Fail(f, "link refresh attempts exhausted");
+    }
+
+    private static async Task TryReleaseSourceAsync(
+        IDownloadSource source, SourceItem item, ResolvedDownload resolved, CancellationToken ct)
+    {
+        try { await source.ReleaseAsync(item, resolved, ct).ConfigureAwait(false); }
+        catch { }
+    }
+
     private static async Task SaveLoopAsync(DownloadState state, string path, CancellationToken ct)
     {
         try
@@ -305,6 +531,7 @@ public sealed class FilePipeline
 
     private async Task TryDeleteOwnAsync(string ownId, CancellationToken ct)
     {
+        if (_gateway is null) return;
         try { await _gateway.DeleteOwnAsync(ownId, ct).ConfigureAwait(false); }
         catch { }
     }

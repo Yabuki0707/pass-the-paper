@@ -5,7 +5,7 @@ namespace Nwzl.Cli;
 
 public static class Program
 {
-    public const string Version = "1.0.0";
+    public const string Version = "1.1.0";
 
     public static async Task<int> Main(string[] args)
     {
@@ -41,6 +41,9 @@ public static class Program
                 "archive" => await MediaCommands.RunArchiveAsync(cfgPath, cli).ConfigureAwait(false),
                 "title" => await MediaCommands.RunTitleAsync(cfgPath, cli).ConfigureAwait(false),
                 "manifest" => await MediaCommands.RunManifestAsync(cfgPath, cli).ConfigureAwait(false),
+                "transcode" => await MediaCommands.RunTranscodeAsync(cfgPath, cli).ConfigureAwait(false),
+                "dedupe" => await MediaCommands.RunDedupeAsync(cfgPath, cli).ConfigureAwait(false),
+                "sources" => await SourcesCommand.RunAsync(cfgPath, cli).ConfigureAwait(false),
                 "serve" => await MediaCommands.RunServeAsync(cfgPath, cli).ConfigureAwait(false),
                 "pipeline" => await MediaCommands.RunPipelineAsync(cfgPath, cli).ConfigureAwait(false),
                 "schema" => SchemaCommand.Run(cli),
@@ -99,18 +102,24 @@ public static class Program
         COMMANDS:
           init [--dir <path>] [--force]                  Scaffold clean config & template files
           doctor [--config <path>]                       Check config, proxy, lanes, accounts, ffmpeg, disk
-          run [--dry-run] [--stop-on-quota] [--post-pipeline]
-                                                         Run multi-lane download supervisor
+          run [--dry-run] [--stop-on-quota] [--post-pipeline] [--from-file <path>] [--source <name>]
+                                                         Run multi-lane download supervisor or URL list download
           stop [--timeout <sec>]                         Graceful stop via stop.flag (safe PID check)
           status [--tail <n>]                            Read atomic status.json and recent JSONL events
           lanes list|probe|restart [--lane <name>]       Inspect, probe, or restart usque lanes
+          sources list|resolve [--url <u>|--file <f>] [--source <name>]
+                                                         Inspect or resolve pikpak/direct/external sources
           archive build                                  Build download_archive.json & .csv
           title run|apply|status [--apply-only] [--dry-run] [--limit <n>] [--only <kw>] [--force] [--preview-llm]
-                                                         AI vision title & safe rename pipeline
+                                                         AI vision title, optional tags & safe rename pipeline
           manifest build [--incremental] [--force] [--no-sprites]
-                                                         Build manifest.json, thumbs & single-pass sprites
-          serve [--host <h>] [--port <n>] [--allow-lan] [--https-pfx <path>]
-                                                         Serve local media library via hardened Kestrel
+                                                         Build manifest.json, subtitles, thumbs & sprites
+          transcode [--apply] [--dry-run] [--replace] [--all] [--crf <n>] [--max-height <n>] [--out <dir>]
+                                                         Repair HEVC/incompatible videos to browser-friendly H.264
+          dedupe [--dry-run] [--move-to-trash] [--trash-dir <dir>] [--probe-dimensions] [--fast]
+                                                         Find exact duplicate videos and safely move to trash
+          serve [--host <h>] [--port <n>] [--allow-lan] [--https-pfx <path>] [--pin <p>] [--pwa-disguise <mode>] [--no-qr]
+                                                         Serve local media library via hardened Kestrel + PWA + QR
           pipeline [--dry-run] [--apply-only] [--no-sprites]
                                                          End-to-end run -> archive -> title -> manifest
           schema [--command <name>]                      Emit machine-readable CLI JSON contract

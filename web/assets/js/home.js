@@ -8,7 +8,7 @@
   var DR = window.DR, ui = DR.ui, store = DR.store, data = DR.data;
   var home = DR.home = {};
 
-  var state = { view: 'all', src: 'all', q: '', sort: 'default' };
+  var state = { view: 'all', src: 'all', q: '', sort: 'default', unseen: false, hd4k: false, hevc: false, tag: '' };
   var els = {};
   var seg = null, sortMenu = null;
   var scrub = { card: null, v: null, timer: 0, x: 0 };
@@ -22,6 +22,7 @@
     els.body = document.getElementById('home-body');
     els.viewSeg = document.getElementById('view-seg');
     els.chips = document.getElementById('src-chips');
+    els.extraChips = document.getElementById('extra-chips');
     els.sortMenu = document.getElementById('sort-menu');
     els.sortHome = els.sortMenu.parentNode;
     els.clear = document.getElementById('btn-clear');
@@ -44,7 +45,20 @@
       if (c) setState({ src: c.dataset.src });
     });
 
-    els.clear.addEventListener('click', function () { setState({ q: '', src: 'all' }); });
+    if (els.extraChips) {
+      els.extraChips.addEventListener('click', function (e) {
+        var c = e.target.closest('.chip');
+        if (!c) return;
+        if (c.dataset.filter === 'unseen') setState({ unseen: !state.unseen });
+        else if (c.dataset.filter === 'hd4k') setState({ hd4k: !state.hd4k });
+        else if (c.dataset.filter === 'hevc') setState({ hevc: !state.hevc });
+        else if (c.dataset.tag) setState({ tag: state.tag === c.dataset.tag ? '' : c.dataset.tag });
+      });
+    }
+
+    els.clear.addEventListener('click', function () {
+      setState({ q: '', src: 'all', unseen: false, hd4k: false, hevc: false, tag: '' });
+    });
 
     bindBody();
     renderSkeleton();
@@ -61,7 +75,46 @@
         '<span class="chip__n">' + s.count + '</span></button>';
     });
     els.chips.innerHTML = html;
+    renderExtraChips();
   };
+
+  function hasExtraFilter() {
+    return !!(state.unseen || state.hd4k || state.hevc || state.tag);
+  }
+
+  function renderExtraChips() {
+    if (!els.extraChips || !data.loaded) return;
+    var unseenCount = 0, count4k = 0, countHevc = 0;
+    data.videos.forEach(function (v) {
+      var p = store.getProgress(v.id);
+      if (!(p && p.done)) unseenCount++;
+      if (v.is4k) count4k++;
+      if (v.isHevc) countHevc++;
+    });
+    var tags = data.availableTags ? data.availableTags() : [];
+    var parts = [];
+    if (unseenCount > 0) {
+      parts.push('<button class="chip" type="button" data-filter="unseen" aria-pressed="' + (state.unseen ? 'true' : 'false') + '">未看<span class="chip__n">' + unseenCount + '</span></button>');
+    }
+    if (count4k > 0) {
+      parts.push('<button class="chip" type="button" data-filter="hd4k" aria-pressed="' + (state.hd4k ? 'true' : 'false') + '">4K<span class="chip__n">' + count4k + '</span></button>');
+    }
+    if (countHevc > 0) {
+      parts.push('<button class="chip" type="button" data-filter="hevc" aria-pressed="' + (state.hevc ? 'true' : 'false') + '">HEVC<span class="chip__n">' + countHevc + '</span></button>');
+    }
+    tags.forEach(function (item) {
+      var on = state.tag === item.tag;
+      parts.push('<button class="chip chip--tag" type="button" data-tag="' + ui.esc(item.tag) + '" aria-pressed="' + (on ? 'true' : 'false') + '">' +
+        '#' + ui.esc(item.tag) + '<span class="chip__n">' + item.count + '</span></button>');
+    });
+    if (!parts.length) {
+      els.extraChips.innerHTML = '';
+      els.extraChips.hidden = true;
+      return;
+    }
+    els.extraChips.innerHTML = '<span class="filters__label">筛选</span>' + parts.join('');
+    els.extraChips.hidden = false;
+  }
 
   /* ── 状态 ────────────────────────────────────────────────── */
 
@@ -70,6 +123,10 @@
     if (state.view !== 'fav' && state.view !== 'history') state.view = 'all';
     if (state.src !== 'all' && !data.sourceById(state.src)) state.src = 'all';
     if (!data.CMP[state.sort] || state.view !== 'all') state.sort = 'default';
+    state.unseen = !!state.unseen;
+    state.hd4k = !!state.hd4k;
+    state.hevc = !!state.hevc;
+    state.tag = state.tag ? String(state.tag) : '';
     state.q = String(state.q || '');
 
     store.setPref('view', state.view);
@@ -89,6 +146,10 @@
     if (state.src !== 'all') p.set('src', state.src);
     if (state.q) p.set('q', state.q);
     if (state.sort !== 'default') p.set('sort', state.sort);
+    if (state.unseen) p.set('unseen', '1');
+    if (state.hd4k) p.set('q4k', '1');
+    if (state.hevc) p.set('hevc', '1');
+    if (state.tag) p.set('tag', state.tag);
     var qs = p.toString();
     var hash = '#/' + (qs ? '?' + qs : '');
     if (location.hash !== hash) history.replaceState(null, '', hash);
@@ -101,11 +162,12 @@
     Array.prototype.forEach.call(els.chips.querySelectorAll('.chip'), function (c) {
       c.setAttribute('aria-pressed', c.dataset.src === state.src ? 'true' : 'false');
     });
+    renderExtraChips();
     var sortDef = data.SORTS.filter(function (s) { return s.val === state.sort; })[0] || data.SORTS[0];
     sortMenu.setValue(state.sort, sortDef.label);
     var fixed = state.view !== 'all';
     els.sortMenu.querySelector('.menu__btn').disabled = fixed;
-    els.clear.hidden = !(state.q || state.src !== 'all');
+    els.clear.hidden = !(state.q || state.src !== 'all' || hasExtraFilter());
     if (document.activeElement !== els.search && els.search.value !== state.q) els.search.value = state.q;
     els.searchWrap.classList.toggle('has-value', !!state.q);
     els.searchClear.hidden = !state.q;
@@ -132,7 +194,7 @@
       html = renderHistory(list);
     } else {
       html = '';
-      if (state.view === 'all' && !state.q) {
+      if (state.view === 'all' && !state.q && !hasExtraFilter()) {
         if (state.src === 'all') html += renderHero();
         html += renderShelf();
       }
@@ -428,8 +490,8 @@
       if (!t) return;
       var act = t.dataset.act, id = t.dataset.id;
       if (act === 'fav') toggleFav(t, id);
-      else if (act === 'reset') setState({ q: '', src: 'all' });
-      else if (act === 'go-all') setState({ view: 'all', src: 'all', q: '' });
+      else if (act === 'reset') setState({ q: '', src: 'all', unseen: false, hd4k: false, hevc: false, tag: '' });
+      else if (act === 'go-all') setState({ view: 'all', src: 'all', q: '', unseen: false, hd4k: false, hevc: false, tag: '' });
       else if (act === 'shelf-prev') shelfScroll(-1);
       else if (act === 'shelf-next') shelfScroll(1);
       else if (act === 'rm-history') { store.removeHistory(id); render(); }

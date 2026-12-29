@@ -1,0 +1,30 @@
+# Template docker-compose configuration for nwzl (pass-the-paper).
+# Initialize config once before starting:
+#   docker compose run --rm nwzl init --dir /data
+# Then edit ./local/nwzl.json and start:
+#   docker compose up -d
+
+services:
+  nwzl:
+    build: .
+    # image: ghcr.io/yabuki0707/pass-the-paper:latest
+    container_name: nwzl
+    restart: unless-stopped
+    volumes:
+      # Holds nwzl.json, state, archive, thumbnails, sprites, and downloaded media.
+      - ./local:/data
+    ports:
+      # Safe default: bind loopback only on the host.
+      - "127.0.0.1:8080:8080"
+      # To expose on your LAN, replace the line above with:
+      # - "8080:8080"
+      # Always set NWZL_SERVER_PIN when exposing beyond loopback.
+    environment:
+      # Uncomment and pass values via your shell or an untracked .env file.
+      # NWZL_SERVER_PIN: "${NWZL_SERVER_PIN:-}"
+      # NWZL_LLM_API_KEY: "${NWZL_LLM_API_KEY:-}"
+      # NWZL_API_PROXY: "${NWZL_API_PROXY:-}"
+      # NWZL_LLM_BASE_URL: "${NWZL_LLM_BASE_URL:-}"
+      # NWZL_LLM_MODEL: "${NWZL_LLM_MODEL:-}"
+      # NWZL_SERVER_PFX_PASSWORD: "${NWZL_SERVER_PFX_PASSWORD:-}"
+      TZ: "${TZ:-UTC}"

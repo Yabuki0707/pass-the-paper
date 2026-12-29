@@ -17,6 +17,13 @@ public sealed record MediaProbeInfo(
     double Fps,
     long Bitrate);
 
+/// <summary>Discovered sibling subtitle track metadata exposed in <c>data/manifest.json</c>.</summary>
+public sealed record SubtitleTrack(
+    string Lang,
+    string Label,
+    string Url,
+    string Format);
+
 /// <summary>Options controlling manifest, thumbnail, and sprite sheet generation.</summary>
 public sealed class ManifestBuildOptions
 {
@@ -101,6 +108,41 @@ public sealed class ManifestBuildResult
 public static class ManifestBuilder
 {
     private static readonly Regex LeadingEpisodeRegex = new(@"^(\d{1,3})(?:[_\-\s.]|$)", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+    private static readonly Regex SubtitleLangRegex = new(@"^[A-Za-z0-9][A-Za-z0-9_-]{0,19}$", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+
+    private static readonly Dictionary<string, string> SubtitleLanguageLabels = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["zh"] = "中文",
+        ["zh-cn"] = "简体中文",
+        ["zh-hans"] = "简体中文",
+        ["chs"] = "简体中文",
+        ["sc"] = "简体中文",
+        ["zh-tw"] = "繁體中文",
+        ["zh-hk"] = "繁體中文",
+        ["zh-hant"] = "繁體中文",
+        ["cht"] = "繁體中文",
+        ["tc"] = "繁體中文",
+        ["en"] = "English",
+        ["en-us"] = "English",
+        ["en-gb"] = "English",
+        ["eng"] = "English",
+        ["ja"] = "日本語",
+        ["jp"] = "日本語",
+        ["jpn"] = "日本語",
+        ["ko"] = "한국어",
+        ["kr"] = "한국어",
+        ["kor"] = "한국어",
+        ["fr"] = "Français",
+        ["fra"] = "Français",
+        ["fre"] = "Français",
+        ["de"] = "Deutsch",
+        ["deu"] = "Deutsch",
+        ["ger"] = "Deutsch",
+        ["es"] = "Español",
+        ["spa"] = "Español",
+        ["ru"] = "Русский",
+        ["rus"] = "Русский",
+    };
 
     private static readonly HashSet<string> IncompatibleCodecs = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -136,7 +178,7 @@ public static class ManifestBuilder
         bool Ok,
         string Error);
 
-    private sealed record SummaryEntry(string? Title, string? Summary);
+    private sealed record SummaryEntry(string? Title, string? Summary, List<string>? Tags);
 
     private sealed class ManifestVideoItem
     {
@@ -150,6 +192,8 @@ public static class ManifestBuilder
         public string Title { get; set; } = "";
         public string Sort { get; set; } = "";
         public string Summary { get; set; } = "";
+        public List<string> Tags { get; set; } = new();
+        public List<SubtitleTrack> Subtitles { get; set; } = new();
         public int? Ep { get; set; }
         public long Size { get; set; }
         public long Mtime { get; set; }
@@ -215,6 +259,22 @@ public static class ManifestBuilder
         var idAssignments = ContentFingerprint.AssignManifestIds(
             scanned.Select(v => (v.RelativePath, v.ContentKey)));
         var assignByRel = idAssignments.ToDictionary(a => a.RelativePath, StringComparer.Ordinal);
+
+        var videoStemsByDir = new Dictionary<string, HashSet<string>>(
+            OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        foreach (var v in scanned)
+        {
+            string? dir = Path.GetDirectoryName(v.FullPath);
+            if (string.IsNullOrEmpty(dir)) continue;
+            if (!videoStemsByDir.TryGetValue(dir, out var stems))
+            {
+                stems = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+                videoStemsByDir[dir] = stems;
+            }
+            string vStem = Path.GetFileNameWithoutExtension(v.FileName);
+            if (!string.IsNullOrEmpty(vStem))
+                stems.Add(vStem);
+        }
 
         var prevCache = options.Incremental
             ? LoadPreviousManifestCache(manifestPath)
@@ -310,9 +370,12 @@ public static class ManifestBuilder
                     summaries.TryGetValue(assign.Id, out summaryEntry);
 
                 string stem = Path.GetFileNameWithoutExtension(item.FileName);
-                string title = !string.IsNullOrWhiteSpace(stem)
-                    ? stem
-                    : (!string.IsNullOrWhiteSpace(summaryEntry?.Title) ? summaryEntry!.Title! : item.FileName);
+                string title = !string.IsNullOrWhiteSpace(summaryEntry?.Title)
+                    ? summaryEntry!.Title!.Trim()
+                    : (!string.IsNullOrWhiteSpace(stem) ? stem : item.FileName);
+                string? itemDir = Path.GetDirectoryName(item.FullPath);
+                IReadOnlySet<string>? siblingStems = itemDir is not null && videoStemsByDir.TryGetValue(itemDir, out var ss) ? ss : null;
+                var subtitles = DiscoverSubtitles(item.FullPath, item.RelativePath, siblingStems);
 
                 videoItems[index] = new ManifestVideoItem
                 {
@@ -326,6 +389,8 @@ public static class ManifestBuilder
                     Title = title,
                     Sort = stem,
                     Summary = summaryEntry?.Summary ?? "",
+                    Tags = summaryEntry?.Tags is { Count: > 0 } ? new List<string>(summaryEntry.Tags) : new List<string>(),
+                    Subtitles = subtitles,
                     Ep = TryExtractEpisode(stem),
                     Size = item.Size,
                     Mtime = item.MtimeUnix,
@@ -445,6 +510,109 @@ public static class ManifestBuilder
             ElapsedSeconds = Math.Round(sw.Elapsed.TotalSeconds, 3),
         };
     }
+
+    /// <summary>
+    /// Discovers sibling <c>.vtt</c> and <c>.srt</c> subtitle files matching
+    /// <c>&lt;stem&gt;.vtt</c>, <c>&lt;stem&gt;.srt</c>, <c>&lt;stem&gt;.&lt;lang&gt;.vtt</c>, or <c>&lt;stem&gt;.&lt;lang&gt;.srt</c>.
+    /// URLs are segment-escaped under <c>/media/...</c>.
+    /// </summary>
+    public static List<SubtitleTrack> DiscoverSubtitles(
+        string videoFullPath,
+        string videoRelativePath,
+        IReadOnlySet<string>? siblingVideoStems = null)
+    {
+        var tracks = new List<SubtitleTrack>();
+        if (string.IsNullOrWhiteSpace(videoFullPath)) return tracks;
+
+        string? dir = Path.GetDirectoryName(videoFullPath);
+        string stem = Path.GetFileNameWithoutExtension(videoFullPath);
+        if (string.IsNullOrEmpty(dir) || string.IsNullOrEmpty(stem) || !Directory.Exists(dir))
+            return tracks;
+
+        string normRel = ContentFingerprint.NormalizeRelativePath(videoRelativePath);
+        int lastSlash = normRel.LastIndexOf('/');
+        string folderRel = lastSlash >= 0 ? normRel[..lastSlash] : "";
+        StringComparison cmp = GetPathComparison();
+
+        IEnumerable<string> files;
+        try { files = Directory.EnumerateFiles(dir); }
+        catch { return tracks; }
+
+        string prefix = stem + ".";
+        foreach (string file in files)
+        {
+            string name = Path.GetFileName(file);
+            if (string.IsNullOrEmpty(name) || name.StartsWith('.')) continue;
+
+            string ext = Path.GetExtension(name);
+            string format;
+            if (ext.Equals(".vtt", StringComparison.OrdinalIgnoreCase)) format = "vtt";
+            else if (ext.Equals(".srt", StringComparison.OrdinalIgnoreCase)) format = "srt";
+            else continue;
+
+            string subStem = Path.GetFileNameWithoutExtension(name);
+            string lang;
+            string label;
+
+            if (string.Equals(subStem, stem, cmp))
+            {
+                lang = "und";
+                label = "Default";
+            }
+            else if (subStem.StartsWith(prefix, cmp))
+            {
+                if (siblingVideoStems is not null && siblingVideoStems.Contains(subStem))
+                    continue;
+                string rawLang = subStem[prefix.Length..].Trim();
+                if (string.IsNullOrEmpty(rawLang) || !IsValidSubtitleLang(rawLang))
+                    continue;
+                lang = rawLang;
+                label = FormatSubtitleLabel(rawLang);
+            }
+            else
+            {
+                continue;
+            }
+
+            string subRel = string.IsNullOrEmpty(folderRel) ? name : $"{folderRel}/{name}";
+            string url = "/media/" + string.Join(
+                '/',
+                subRel.Split('/', StringSplitOptions.RemoveEmptyEntries).Select(Uri.EscapeDataString));
+            tracks.Add(new SubtitleTrack(lang, label, url, format));
+        }
+
+        tracks.Sort((a, b) =>
+        {
+            int aDef = string.Equals(a.Lang, "und", StringComparison.OrdinalIgnoreCase) ? 0 : 1;
+            int bDef = string.Equals(b.Lang, "und", StringComparison.OrdinalIgnoreCase) ? 0 : 1;
+            int c = aDef.CompareTo(bDef);
+            if (c != 0) return c;
+            c = string.Compare(a.Lang, b.Lang, StringComparison.OrdinalIgnoreCase);
+            if (c != 0) return c;
+            int aFmt = string.Equals(a.Format, "vtt", StringComparison.OrdinalIgnoreCase) ? 0 : 1;
+            int bFmt = string.Equals(b.Format, "vtt", StringComparison.OrdinalIgnoreCase) ? 0 : 1;
+            c = aFmt.CompareTo(bFmt);
+            if (c != 0) return c;
+            return string.CompareOrdinal(a.Url, b.Url);
+        });
+
+        return tracks;
+    }
+
+    private static bool IsValidSubtitleLang(string rawLang)
+    {
+        try
+        {
+            return SubtitleLangRegex.IsMatch(rawLang);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return false;
+        }
+    }
+
+    private static string FormatSubtitleLabel(string rawLang)
+        => SubtitleLanguageLabels.TryGetValue(rawLang, out string? friendly) ? friendly : rawLang;
 
     /// <summary>Evaluates whether a video codec is broadly compatible with HTML5 browsers.</summary>
     public static (bool Compatible, string? Warning) EvaluateBrowserCompatibility(string? vcodec)
@@ -832,15 +1000,30 @@ public static class ManifestBuilder
         {
             if (prop.Value.ValueKind == JsonValueKind.String)
             {
-                map[prop.Name] = new SummaryEntry(null, prop.Value.GetString());
+                map[prop.Name] = new SummaryEntry(null, prop.Value.GetString(), null);
             }
             else if (prop.Value.ValueKind == JsonValueKind.Object)
             {
+                List<string>? tags = TryGetStringList(prop.Value, "tags");
                 map[prop.Name] = new SummaryEntry(
                     TryGetString(prop.Value, "title"),
-                    TryGetString(prop.Value, "summary"));
+                    TryGetString(prop.Value, "summary"),
+                    tags);
             }
         }
+    }
+
+    private static List<string>? TryGetStringList(JsonElement obj, string name)
+    {
+        if (!TryGetPropertyIgnoreCase(obj, name, out var el) || el.ValueKind != JsonValueKind.Array)
+            return null;
+        var raw = new List<string>();
+        foreach (var item in el.EnumerateArray())
+        {
+            if (item.ValueKind == JsonValueKind.String && item.GetString() is { } s)
+                raw.Add(s);
+        }
+        return TitlePipeline.NormalizeTags(raw, 32);
     }
 
     private static int PruneDirectory(string dir, HashSet<string> keepIds)

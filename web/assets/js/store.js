@@ -21,6 +21,8 @@
     sort: 'default',
     src: 'all',
     view: 'all',
+    disguise: 'auto',
+    subLang: '',
     seenKeys: false
   };
 
@@ -54,8 +56,10 @@
   var progress = read('progress', {});
   var favorites = read('fav', {});
   var history = read('history', []);
+  var bookmarks = read('bookmarks', {});
   var prefs = Object.assign({}, DEFAULT_PREFS, read('prefs', {}));
   if (!Array.isArray(history)) history = [];
+  if (!bookmarks || typeof bookmarks !== 'object' || Array.isArray(bookmarks)) bookmarks = {};
 
   function round1(n) { return Math.round(n * 10) / 10; }
 
@@ -145,6 +149,50 @@
       emit('history', { cleared: true });
     },
 
+    /* ── 精彩书签 ── */
+    getBookmarks: function (id) {
+      var list = bookmarks[id];
+      if (!Array.isArray(list)) return [];
+      return list.slice().sort(function (a, b) { return (a.t || 0) - (b.t || 0); });
+    },
+
+    addBookmark: function (id, t, label) {
+      if (!id || !isFinite(t) || t < 0) return null;
+      var list = Array.isArray(bookmarks[id]) ? bookmarks[id] : (bookmarks[id] = []);
+      var item = {
+        id: 'bm_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6),
+        t: round1(t),
+        label: String(label || '').trim().slice(0, 48),
+        at: Date.now()
+      };
+      list.push(item);
+      if (list.length > 100) {
+        list.sort(function (a, b) { return (a.at || 0) - (b.at || 0); });
+        list.splice(0, list.length - 100);
+      }
+      write('bookmarks', bookmarks);
+      emit('bookmarks', { id: id, item: item });
+      return item;
+    },
+
+    removeBookmark: function (id, bmId) {
+      var list = bookmarks[id];
+      if (!Array.isArray(list)) return;
+      var next = list.filter(function (x) { return x && x.id !== bmId; });
+      if (next.length === list.length) return;
+      if (next.length) bookmarks[id] = next;
+      else delete bookmarks[id];
+      write('bookmarks', bookmarks);
+      emit('bookmarks', { id: id, removed: bmId });
+    },
+
+    clearBookmarks: function (id) {
+      if (!bookmarks[id]) return;
+      delete bookmarks[id];
+      write('bookmarks', bookmarks);
+      emit('bookmarks', { id: id, cleared: true });
+    },
+
     /* ── 偏好 ── */
     getPref: function (k) { return prefs[k]; },
 
@@ -189,11 +237,16 @@
       var before = history.length;
       history = history.filter(function (h) { return valid[h.id]; });
       if (history.length !== before) write('history', history);
+      changed = false;
+      Object.keys(bookmarks).forEach(function (id) {
+        if (!valid[id]) { delete bookmarks[id]; changed = true; }
+      });
+      if (changed) write('bookmarks', bookmarks);
     },
 
     /** 导出 / 导入（备份用） */
     exportAll: function () {
-      return { version: 1, progress: progress, fav: favorites, history: history, prefs: prefs };
+      return { version: 1, progress: progress, fav: favorites, history: history, bookmarks: bookmarks, prefs: prefs };
     },
 
     importAll: function (data) {
@@ -201,6 +254,10 @@
       if (data.progress && typeof data.progress === 'object') { progress = data.progress; write('progress', progress); }
       if (data.fav && typeof data.fav === 'object') { favorites = data.fav; write('fav', favorites); }
       if (Array.isArray(data.history)) { history = data.history; write('history', history); }
+      if (data.bookmarks && typeof data.bookmarks === 'object' && !Array.isArray(data.bookmarks)) {
+        bookmarks = data.bookmarks;
+        write('bookmarks', bookmarks);
+      }
       if (data.prefs && typeof data.prefs === 'object') {
         prefs = Object.assign({}, DEFAULT_PREFS, data.prefs);
         write('prefs', prefs);
@@ -217,6 +274,7 @@
     if (key === 'progress') progress = read('progress', {});
     else if (key === 'fav') favorites = read('fav', {});
     else if (key === 'history') history = read('history', []);
+    else if (key === 'bookmarks') bookmarks = read('bookmarks', {});
     else if (key === 'prefs') prefs = Object.assign({}, DEFAULT_PREFS, read('prefs', {}));
     emit('sync', { key: key });
   });

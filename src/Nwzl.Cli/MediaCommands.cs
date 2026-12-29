@@ -183,6 +183,11 @@ public static class MediaCommands
         if (cli.GetInt("port") is int port) opts.Port = port;
         if (cli.HasFlag("allow-lan")) opts.AllowLan = true;
         if (cli.GetString("https-pfx") is string pfx) opts.HttpsPfxPath = Path.GetFullPath(pfx);
+        if (cli.GetString("pin") is string pin) opts.Pin = pin;
+        if (cli.GetString("pwa-disguise") is string disguise) opts.PwaDisguise = disguise;
+        if (cli.GetString("pwa-name") is string pwaName) opts.PwaName = pwaName;
+        if (cli.HasFlag("no-subtitles")) opts.EnableSubtitles = false;
+        bool noQr = cli.HasFlag("no-qr");
 
         // If web/ wasn't found next to config, fall back to web/ alongside executable.
         if (!Directory.Exists(opts.WebRoot))
@@ -201,13 +206,35 @@ public static class MediaCommands
                 if (!cli.Json) Console.WriteLine(msg);
             });
             await server.StartAsync(cts.Token).ConfigureAwait(false);
+            var lanUrls = BuildLanUrls(server.BoundUrls, opts.AllowLan);
             if (cli.Json)
             {
-                Program.EmitJson(JsonEnvelope<object>.Success("serve", new { eventName = "server_ready", urls = server.BoundUrls }, $"listening on {string.Join(", ", server.BoundUrls)}"), compact: true);
+                Program.EmitJson(JsonEnvelope<object>.Success("serve", new
+                {
+                    eventName = "server_ready",
+                    urls = server.BoundUrls,
+                    lanUrls,
+                    pinEnabled = server.PinEnabled,
+                    pwaDisguise = opts.PwaDisguise,
+                    subtitlesEnabled = opts.EnableSubtitles,
+                }, $"listening on {string.Join(", ", server.BoundUrls)}"), compact: true);
             }
             else
             {
-                Console.WriteLine($"nwzl serve listening: {string.Join(", ", server.BoundUrls)}");
+                Console.WriteLine($"nwzl serve listening: {string.Join(", ", server.BoundUrls)} (pin={(server.PinEnabled ? "on" : "off")}, disguise={opts.PwaDisguise}, subtitles={(opts.EnableSubtitles ? "on" : "off")})");
+                if (lanUrls.Count > 0)
+                {
+                    Console.WriteLine($"LAN URL: {lanUrls[0]}");
+                    if (!noQr && lanUrls[0].Length <= AsciiQr.MaxUtf8Bytes)
+                    {
+                        Console.WriteLine("Scan with phone on the same Wi-Fi:");
+                        Console.WriteLine(AsciiQr.RenderTerminal(lanUrls[0], quietZone: 2));
+                    }
+                }
+                else if (opts.AllowLan)
+                {
+                    Console.WriteLine("note: --allow-lan enabled, but host is loopback; pass --host 0.0.0.0 to bind LAN.");
+                }
             }
             await server.WaitForShutdownAsync(cts.Token).ConfigureAwait(false);
             return ExitCodes.Ok;
@@ -222,6 +249,119 @@ public static class MediaCommands
         {
             Console.CancelKeyPress -= handler;
         }
+    }
+
+    public static async Task<int> RunTranscodeAsync(string cfgPath, CliArgs cli)
+    {
+        var cfg = NwzlConfig.Load(cfgPath);
+        var opts = TranscoderOptions.FromConfig(cfg);
+        if (cli.GetString("out") is string outDir) opts.OutDir = Path.GetFullPath(outDir);
+        if (cli.HasFlag("replace")) opts.Replace = true;
+        if (cli.HasFlag("all") || cli.HasFlag("include-compatible")) opts.OnlyIncompatible = false;
+        bool apply = cli.HasFlag("apply") || cli.HasFlag("execute");
+        opts.DryRun = cli.HasFlag("dry-run") || !apply;
+        if (cli.GetInt("crf") is int crf) opts.Crf = crf;
+        if (cli.GetInt("max-height") is int maxH) opts.MaxHeight = maxH;
+        if (cli.GetString("audio-bitrate") is string ab) opts.AudioBitrate = ab;
+        if (cli.GetInt("concurrency") is int conc) opts.Concurrency = conc;
+        if (cli.GetString("only") is string only) opts.OnlyFilter = only;
+        if (cli.GetInt("limit") is int limit) opts.Limit = limit;
+        if (cli.GetString("report") is string report) opts.ReportFile = Path.GetFullPath(report);
+        if (!cli.Json)
+            opts.OnProgress = ev => Console.WriteLine($"[{ev.Type}] {ev.File ?? ""} {ev.Message ?? ""}".Trim());
+
+        var res = await Transcoder.RunAsync(opts).ConfigureAwait(false);
+        int exitCode = res.Failed > 0 ? ExitCodes.PartialFailure : ExitCodes.Ok;
+        string summary = $"scanned={res.Scanned} matched={res.Matched} planned={res.Planned} transcoded={res.Transcoded} skipped={res.Skipped} failed={res.Failed} dryRun={res.DryRun}";
+
+        if (cli.Json)
+        {
+            var env = exitCode == ExitCodes.Ok
+                ? JsonEnvelope<TranscodeResult>.Success("transcode", res, summary)
+                : JsonEnvelope<TranscodeResult>.Failure("transcode", exitCode, summary, "partial_failure", res, summary);
+            Program.EmitJson(env, cli.Compact);
+        }
+        else
+        {
+            Console.WriteLine($"transcode: {summary}");
+            if (opts.DryRun && res.Planned > 0)
+                Console.WriteLine("  (dry-run only; pass --apply to encode with ffmpeg)");
+            foreach (var e in res.Errors.Take(10)) Console.Error.WriteLine($"  err: {e}");
+        }
+        return exitCode;
+    }
+
+    public static async Task<int> RunDedupeAsync(string cfgPath, CliArgs cli)
+    {
+        var cfg = NwzlConfig.Load(cfgPath);
+        var opts = DedupeOptions.FromConfig(cfg);
+        if (cli.GetString("trash-dir") is string trash) opts.TrashDir = Path.GetFullPath(trash);
+        if (cli.GetString("log") is string logPath) opts.LogFile = Path.GetFullPath(logPath);
+        if (cli.HasFlag("probe-dimensions")) opts.ProbeDimensions = true;
+        if (cli.HasFlag("fast")) opts.VerifyFullSha256 = false;
+        bool moveToTrash = cli.HasFlag("move-to-trash") || cli.HasFlag("apply");
+        opts.MoveToTrash = moveToTrash && !cli.HasFlag("dry-run");
+        opts.DryRun = !opts.MoveToTrash;
+
+        var res = await DedupeTool.RunAsync(opts).ConfigureAwait(false);
+        string summary = $"scanned={res.Scanned} groups={res.GroupCount} duplicates={res.DuplicateFileCount} moved={res.MovedCount} reclaimableBytes={res.ReclaimableBytes} dryRun={res.DryRun}";
+
+        if (cli.Json)
+            Program.EmitJson(JsonEnvelope<DedupeResult>.Success("dedupe", res, summary), cli.Compact);
+        else
+        {
+            Console.WriteLine($"dedupe: {summary}");
+            if (opts.DryRun && res.DuplicateFileCount > 0)
+                Console.WriteLine("  (dry-run only; pass --move-to-trash to safely move duplicates to trash dir)");
+            if (!string.IsNullOrEmpty(res.LogPath))
+                Console.WriteLine($"  undo log: {res.LogPath}");
+        }
+        return ExitCodes.Ok;
+    }
+
+    private static List<string> BuildLanUrls(IReadOnlyList<string> boundUrls, bool allowLan)
+    {
+        var result = new List<string>();
+        if (!allowLan) return result;
+        string? lanIp = DetectPrimaryLanIpv4();
+        if (string.IsNullOrEmpty(lanIp)) return result;
+
+        foreach (var raw in boundUrls)
+        {
+            if (!Uri.TryCreate(raw, UriKind.Absolute, out var uri)) continue;
+            if (uri.Host is "0.0.0.0" or "::" or "[::]" or "*" or "+")
+            {
+                var b = new UriBuilder(uri) { Host = lanIp };
+                result.Add(b.Uri.ToString().TrimEnd('/'));
+            }
+            else if (!System.Net.IPAddress.TryParse(uri.Host, out var ip) || !System.Net.IPAddress.IsLoopback(ip))
+            {
+                result.Add(raw.TrimEnd('/'));
+            }
+        }
+        return result.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    private static string? DetectPrimaryLanIpv4()
+    {
+        try
+        {
+            foreach (var ni in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (ni.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up) continue;
+                if (ni.NetworkInterfaceType is System.Net.NetworkInformation.NetworkInterfaceType.Loopback
+                    or System.Net.NetworkInformation.NetworkInterfaceType.Tunnel) continue;
+                foreach (var ua in ni.GetIPProperties().UnicastAddresses)
+                {
+                    if (ua.Address.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork) continue;
+                    var bytes = ua.Address.GetAddressBytes();
+                    if (bytes[0] == 169 && bytes[1] == 254) continue; // skip APIPA
+                    return ua.Address.ToString();
+                }
+            }
+        }
+        catch { }
+        return null;
     }
 
     public static async Task<int> RunPipelineAsync(string cfgPath, CliArgs cli)

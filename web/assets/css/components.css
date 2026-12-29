@@ -425,6 +425,11 @@ body[data-view="player"] .brand__en { display: none; }
 }
 .menu__item[aria-checked="true"] .ic { opacity: 1; transform: none; }
 
+.menu__item--danger { color: #ff99a5; }
+.menu__item--danger .ic { opacity: .85; transform: none; }
+.menu__item--danger:hover,
+.menu__item--danger:focus-visible { background: var(--danger-soft); color: var(--danger); }
+
 .menu__sep { height: 1px; margin: 5px 6px; background: var(--line-1); }
 
 /* ── 视频卡片 ─────────────────────────────────────────────── */

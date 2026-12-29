@@ -52,7 +52,46 @@
     return DR.ui && DR.ui.safeUrl ? DR.ui.safeUrl(raw) : '';
   }
 
+  function isHevcCodec(vcodec) {
+    return /^(hevc|h265|hev1|hvc1)$/i.test(String(vcodec || '').trim());
+  }
+
+  function normalizeTags(raw) {
+    if (!Array.isArray(raw)) return [];
+    var seen = {}, out = [];
+    raw.forEach(function (t) {
+      var s = String(t == null ? '' : t).trim();
+      if (!s || seen[s]) return;
+      seen[s] = true;
+      out.push(s);
+    });
+    return out;
+  }
+
+  function normalizeSubtitles(raw) {
+    if (!Array.isArray(raw)) return [];
+    var out = [];
+    raw.forEach(function (s, idx) {
+      if (!s || typeof s !== 'object') return;
+      var candidate = s.url || s.src || '';
+      var url = candidate ? safeAsset(candidate) : safeAsset(encodeRel(s.rel || ''));
+      if (!url) return;
+      out.push({
+        url: url,
+        label: String(s.label || s.name || s.lang || ('字幕 ' + (idx + 1))).trim(),
+        lang: String(s.lang || '').trim().slice(0, 16),
+        isDefault: !!(s['default'] || s.isDefault)
+      });
+    });
+    return out;
+  }
+
   function normalize(v, src) {
+    var tags = normalizeTags(v.tags);
+    var subtitles = normalizeSubtitles(v.subtitles);
+    var width = +v.width || 0;
+    var height = +v.height || 0;
+    var vcodec = v.vcodec || '';
     return {
       id: String(v.id == null ? '' : v.id),
       src: src.id,
@@ -66,13 +105,17 @@
       title: v.title || v.file || '(未命名)',
       sort: v.sort || v.title || v.file || '',
       summary: v.summary || '',
+      tags: tags,
+      subtitles: subtitles,
       ep: v.ep == null ? null : +v.ep,
       size: +v.size || 0,
       mtime: +v.mtime || 0,
       duration: +v.duration || 0,
-      width: +v.width || 0,
-      height: +v.height || 0,
-      vcodec: v.vcodec || '',
+      width: width,
+      height: height,
+      is4k: Math.max(width, height) >= 3000,
+      vcodec: vcodec,
+      isHevc: isHevcCodec(vcodec),
       browserCompatible: v.browserCompatible !== false,
       fps: +v.fps || 0,
       bitrate: +v.bitrate || 0,
@@ -83,13 +126,17 @@
       spriteRows: +v.spriteRows || 0,
       ok: v.ok !== false,
       error: v.error || '',
-      search: ((v.title || '') + ' ' + (v.file || '') + ' ' + src.name).toLowerCase()
+      search: ((v.title || '') + ' ' + (v.file || '') + ' ' + src.name + (tags.length ? ' ' + tags.join(' ') : '')).toLowerCase()
     };
   }
 
   data.load = function () {
-    return fetch('data/manifest.json', { cache: 'no-store' })
+    return fetch('data/manifest.json', { cache: 'no-store', credentials: 'same-origin' })
       .then(function (r) {
+        if (r.status === 401) {
+          location.replace('/pin');
+          throw new Error('需要口令验证');
+        }
         if (!r.ok) throw new Error('HTTP ' + r.status);
         return r.json();
       })
@@ -139,9 +186,22 @@
     return null;
   };
 
+  data.availableTags = function () {
+    var counts = {};
+    data.videos.forEach(function (v) {
+      if (!v.tags || !v.tags.length) return;
+      v.tags.forEach(function (t) { counts[t] = (counts[t] || 0) + 1; });
+    });
+    return Object.keys(counts)
+      .map(function (t) { return { tag: t, count: counts[t] }; })
+      .sort(function (a, b) { return (b.count - a.count) || nat(a.tag, b.tag); })
+      .slice(0, 16);
+  };
+
   /**
    * 按条件挑视频。
    * o.view: all | fav | history   o.src: all | 来源 id   o.q: 关键词   o.sort: 排序键
+   * o.unseen / o.hd4k / o.hevc: boolean   o.tag: 标签字符串
    */
   data.select = function (o) {
     var store = DR.store;
@@ -161,6 +221,25 @@
 
     if (o.src && o.src !== 'all') {
       list = list.filter(function (v) { return v.src === o.src; });
+    }
+
+    if (o.unseen) {
+      list = list.filter(function (v) {
+        var p = store.getProgress(v.id);
+        return !(p && p.done);
+      });
+    }
+
+    if (o.hd4k) {
+      list = list.filter(function (v) { return v.is4k; });
+    }
+
+    if (o.hevc) {
+      list = list.filter(function (v) { return v.isHevc; });
+    }
+
+    if (o.tag) {
+      list = list.filter(function (v) { return v.tags && v.tags.indexOf(o.tag) !== -1; });
     }
 
     var q = String(o.q || '').trim().toLowerCase();

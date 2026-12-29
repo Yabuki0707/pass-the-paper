@@ -39,6 +39,12 @@ public sealed class NwzlConfig
     /// <summary>Optional custom account pool directory. Defaults to ~/.pikpak_share_dl when empty.</summary>
     public string AccountPoolDir { get; set; } = "";
 
+    /// <summary>Default download source routing: auto | pikpak | direct | external resolver name.</summary>
+    public string DefaultSource { get; set; } = "auto";
+
+    /// <summary>Optional external resolver adapters (e.g. YunX wrapper, OpenList, yt-dlp) implementing the JSON resolver contract.</summary>
+    public List<ExternalResolverConfig> ExternalResolvers { get; set; } = new();
+
     public TitlePipelineConfig TitlePipeline { get; set; } = new();
     public ManifestConfig Manifest { get; set; } = new();
     public ServerConfig Server { get; set; } = new();
@@ -111,6 +117,9 @@ public sealed class NwzlConfig
 
         string? pfxPwd = Environment.GetEnvironmentVariable("NWZL_SERVER_PFX_PASSWORD");
         if (!string.IsNullOrWhiteSpace(pfxPwd)) Server.PfxPassword = pfxPwd;
+
+        string? serverPin = Environment.GetEnvironmentVariable("NWZL_SERVER_PIN");
+        if (!string.IsNullOrWhiteSpace(serverPin)) Server.Pin = serverPin.Trim();
     }
 
     public string Resolve(string relativeOrAbsolute)
@@ -152,6 +161,10 @@ public sealed class TitlePipelineConfig
     public int FramesPerSheet { get; set; } = 3;
     public int MaxTitleLength { get; set; } = 40;
     public int MaxSummaryLength { get; set; } = 80;
+    /// <summary>Automatically keep leading series/episode/extra prefixes (e.g. 第01期, 番外, EP01, S01E02) when renaming.</summary>
+    public bool PreserveSeriesPrefixes { get; set; } = true;
+    public bool EnableTags { get; set; } = false;
+    public int MaxTags { get; set; } = 6;
     public string StateDir { get; set; } = "state/titles";
     public string RenameLogFile { get; set; } = "state/rename-log.json";
     public string SummariesFile { get; set; } = "data/summaries.json";
@@ -174,6 +187,8 @@ public sealed class NamingRuleConfig
     public int EpisodeGroup { get; set; } = 1;
     public int MonthGroup { get; set; } = 1;
     public int DayGroup { get; set; } = 2;
+    /// <summary>When true, mechanically prepend the matched prefix onto the final renamed filename.</summary>
+    public bool PreservePrefix { get; set; } = false;
 }
 
 public sealed class ManifestConfig
@@ -201,8 +216,29 @@ public sealed class ServerConfig
     public string? PfxPassword { get; set; }
     public int MaxConcurrentRequests { get; set; } = 64;
     public bool AllowLan { get; set; } = false;
+    /// <summary>Optional access PIN (prefer NWZL_SERVER_PIN env var). Empty disables PIN gate.</summary>
+    public string? Pin { get; set; }
+    /// <summary>PWA disguise preset: none | calculator | notes | reader.</summary>
+    public string PwaDisguise { get; set; } = "none";
+    /// <summary>Optional custom PWA display name overriding the disguise preset label.</summary>
+    public string? PwaName { get; set; }
+    /// <summary>Allow serving sibling .vtt/.srt subtitle files (converting .srt to WebVTT on the fly).</summary>
+    public bool EnableSubtitles { get; set; } = true;
     public List<string> AllowedExtensions { get; set; } = new()
     {
         ".mp4", ".m4v", ".webm", ".mkv", ".mov", ".avi", ".flv", ".ts", ".wmv", ".mpg", ".mpeg", ".3gp",
     };
+}
+
+public sealed class ExternalResolverConfig
+{
+    public string Name { get; set; } = "";
+    public string Executable { get; set; } = "";
+    /// <summary>Command arguments passed via ProcessStartInfo.ArgumentList (never shell-interpolated). Supports {url} placeholder.</summary>
+    public List<string> Args { get; set; } = new();
+    /// <summary>URL prefixes routed to this resolver (case-insensitive). Empty matches only when explicitly selected.</summary>
+    public List<string> UrlPrefixes { get; set; } = new();
+    public int TimeoutSeconds { get; set; } = 30;
+    public Dictionary<string, string> Env { get; set; } = new();
+    public bool Enabled { get; set; } = true;
 }
