@@ -89,9 +89,9 @@ The executable must exit `0` and print a single JSON object to `stdout`:
 | --- | --- | --- |
 | `url` | Yes | Must be `http://` or `https://` |
 | `fileName` | No | Sanitized against path traversal; falls back to URL basename |
-| `size` | Yes (for ranged download) | Byte length (`> 0`) |
-| `supportsRange` | No (default `true`) | `FilePipeline` currently requires range support for chunked resume |
-| `headers` | No | Preserved & sanitized (note: `HttpBlockFetcher` per-request header forwarding is planned; URLs requiring cookies/headers may need a local proxy or future fetcher upgrade) |
+| `size` | Yes (for ranged download) | Byte length (`> 0`). May be `0`/omitted when `supportsRange` is `false` (unknown-length single-stream download) |
+| `supportsRange` | No (default `true`) | When `false`, `FilePipeline` falls back to single-stream sequential download (`FetchStreamAsync`) with lane rotation and link refresh |
+| `headers` | No | Forwarded per request for both ranged and single-stream downloads. `Range`, `Host`, and `Content-Length` are ignored; keys/values with CR/LF are dropped; a custom `User-Agent` cleanly overrides the default without duplication |
 
 ---
 

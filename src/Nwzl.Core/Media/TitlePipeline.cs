@@ -115,6 +115,50 @@ public sealed class TitlePipelineResult
     public string SummariesPath { get; init; } = "";
 }
 
+/// <summary>Execution options for <see cref="TitlePipeline.UndoAsync"/>.</summary>
+public sealed class TitleUndoOptions
+{
+    public string LibraryRoot { get; set; } = "";
+    public string RenameLogFile { get; set; } = "";
+    public string? BatchId { get; set; }
+    public int? LastCount { get; set; }
+    public bool All { get; set; } = false;
+    public bool DryRun { get; set; } = true;
+    public bool Apply { get; set; } = false;
+
+    public static TitleUndoOptions FromConfig(NwzlConfig cfg)
+    {
+        ArgumentNullException.ThrowIfNull(cfg);
+        return new TitleUndoOptions
+        {
+            LibraryRoot = cfg.ResolveLibraryRoot(),
+            RenameLogFile = cfg.Resolve(cfg.TitlePipeline.RenameLogFile),
+        };
+    }
+}
+
+/// <summary>Per-entry outcome returned by <see cref="TitlePipeline.UndoAsync"/>.</summary>
+public sealed record TitleUndoEntryResult(
+    string Old,
+    string New,
+    string? BatchId,
+    string Status,
+    string? Error = null);
+
+/// <summary>Structured summary returned by <see cref="TitlePipeline.UndoAsync"/>.</summary>
+public sealed class TitleUndoResult
+{
+    public bool DryRun { get; init; }
+    public string LogPath { get; init; } = "";
+    public string? SelectedBatchId { get; init; }
+    public int TotalCandidates { get; init; }
+    public int RevertedCount { get; init; }
+    public int SkippedCount { get; init; }
+    public int FailedCount { get; init; }
+    public IReadOnlyList<TitleUndoEntryResult> Items { get; init; } = Array.Empty<TitleUndoEntryResult>();
+    public IReadOnlyList<string> Errors { get; init; } = Array.Empty<string>();
+}
+
 /// <summary>Parsed Vision LLM response payload.</summary>
 public sealed record ParsedTitleResponse(
     string Title,
@@ -257,6 +301,10 @@ public static class TitlePipeline
         public string ContentKey { get; set; } = "";
         public string Title { get; set; } = "";
         public string RenamedAt { get; set; } = "";
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? BatchId { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? RevertedAt { get; set; }
     }
 
     private sealed class SummaryRecord
@@ -589,6 +637,8 @@ public static class TitlePipeline
         // Apply renames deterministically in ordinal relative path order (strictly by ContentKey).
         int renamed = 0;
         int skipped = 0;
+        string batchId = DateTimeOffset.UtcNow.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture)
+                         + "-" + Guid.NewGuid().ToString("N")[..6];
         var renameLogDoc = !options.DryRun && !string.IsNullOrWhiteSpace(options.RenameLogFile)
             ? LoadRenameLog(options.RenameLogFile)
             : new RenameLogDocument();
@@ -741,6 +791,7 @@ public static class TitlePipeline
                         ContentKey = video.ContentKey,
                         Title = rec.Title!,
                         RenamedAt = UtcNowIso(),
+                        BatchId = batchId,
                     });
                     // Persist incrementally so an interrupt never loses completed rename mappings.
                     AtomicFile.WriteJson(options.RenameLogFile, renameLogDoc);
@@ -1952,6 +2003,243 @@ public static class TitlePipeline
             if (!string.Equals(a![i], b![i], StringComparison.Ordinal))
                 return false;
         }
+        return true;
+    }
+
+    /// <summary>
+    /// Reverts file renames recorded in <c>rename-log.json</c> in reverse order so multi-step chains
+    /// cleanly unwind. Defaults to dry-run unless <see cref="TitleUndoOptions.Apply"/> is <c>true</c>.
+    /// </summary>
+    public static Task<TitleUndoResult> UndoAsync(
+        TitleUndoOptions options,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        if (string.IsNullOrWhiteSpace(options.LibraryRoot))
+            throw new ArgumentException("LibraryRoot is required.", nameof(options));
+
+        bool dryRun = !options.Apply;
+        string logPath = string.IsNullOrWhiteSpace(options.RenameLogFile)
+            ? ""
+            : Path.GetFullPath(options.RenameLogFile);
+
+        if (string.IsNullOrEmpty(logPath) || !File.Exists(logPath))
+        {
+            return Task.FromResult(new TitleUndoResult
+            {
+                DryRun = dryRun,
+                LogPath = logPath,
+            });
+        }
+
+        var renameLogDoc = LoadRenameLog(logPath);
+        renameLogDoc.Entries ??= new List<RenameLogEntry>();
+
+        var active = new List<(RenameLogEntry Entry, int Index)>();
+        for (int i = 0; i < renameLogDoc.Entries.Count; i++)
+        {
+            var e = renameLogDoc.Entries[i];
+            if (string.IsNullOrEmpty(e.RevertedAt))
+                active.Add((e, i));
+        }
+
+        if (active.Count == 0)
+        {
+            return Task.FromResult(new TitleUndoResult
+            {
+                DryRun = dryRun,
+                LogPath = logPath,
+            });
+        }
+
+        string? selectedBatchId = null;
+        List<(RenameLogEntry Entry, int Index)> selected;
+
+        if (options.All)
+        {
+            selected = active.AsEnumerable().Reverse().ToList();
+        }
+        else if (!string.IsNullOrWhiteSpace(options.BatchId))
+        {
+            string wanted = options.BatchId.Trim();
+            selectedBatchId = wanted;
+            selected = active
+                .Where(x => string.Equals(x.Entry.BatchId, wanted, StringComparison.OrdinalIgnoreCase))
+                .Reverse()
+                .ToList();
+        }
+        else if (options.LastCount is > 0)
+        {
+            selected = active.TakeLast(options.LastCount.Value).Reverse().ToList();
+        }
+        else
+        {
+            var last = active[^1];
+            if (!string.IsNullOrWhiteSpace(last.Entry.BatchId))
+            {
+                selectedBatchId = last.Entry.BatchId;
+                selected = active
+                    .Where(x => string.Equals(x.Entry.BatchId, selectedBatchId, StringComparison.OrdinalIgnoreCase))
+                    .Reverse()
+                    .ToList();
+            }
+            else
+            {
+                var legacy = new List<(RenameLogEntry Entry, int Index)> { last };
+                if (TryParseTimestamp(last.Entry.RenamedAt, out var lastTs))
+                {
+                    for (int k = active.Count - 2; k >= 0; k--)
+                    {
+                        var prev = active[k];
+                        if (!string.IsNullOrWhiteSpace(prev.Entry.BatchId))
+                            break;
+                        if (!TryParseTimestamp(prev.Entry.RenamedAt, out var prevTs))
+                            break;
+                        if ((lastTs - prevTs).Duration() <= TimeSpan.FromMinutes(10))
+                            legacy.Add(prev);
+                        else
+                            break;
+                    }
+                }
+                selected = legacy;
+            }
+        }
+
+        string rootFull = Path.GetFullPath(options.LibraryRoot);
+        var items = new List<TitleUndoEntryResult>(selected.Count);
+        var errors = new List<string>();
+        int revertedCount = 0;
+        int skippedCount = 0;
+        int failedCount = 0;
+
+        // Track simulated moves in dry-run so chained renames (A -> B -> C) validate accurately.
+        var simulatedMovedFrom = new HashSet<string>(GetPathComparer());
+        var simulatedMovedTo = new HashSet<string>(GetPathComparer());
+
+        foreach (var (entry, idx) in selected)
+        {
+            ct.ThrowIfCancellationRequested();
+
+            if (!TryResolveSafeRelativePath(rootFull, entry.Old, out string originalFull)
+                || !TryResolveSafeRelativePath(rootFull, entry.New, out string currentFull))
+            {
+                string msg = $"Rejected unsafe relative path in rename log: old='{entry.Old}', new='{entry.New}'.";
+                errors.Add(msg);
+                failedCount++;
+                items.Add(new TitleUndoEntryResult(entry.Old, entry.New, entry.BatchId, "failed", msg));
+                continue;
+            }
+
+            bool isCaseOnlySameFile = string.Equals(currentFull, originalFull, GetPathComparison())
+                                      && !string.Equals(currentFull, originalFull, StringComparison.Ordinal);
+
+            bool sourceExists = dryRun
+                ? simulatedMovedTo.Contains(currentFull) || (!simulatedMovedFrom.Contains(currentFull) && File.Exists(currentFull))
+                : File.Exists(currentFull);
+
+            if (!sourceExists)
+            {
+                skippedCount++;
+                items.Add(new TitleUndoEntryResult(entry.Old, entry.New, entry.BatchId, "missing_source"));
+                continue;
+            }
+
+            bool targetExists = dryRun
+                ? !isCaseOnlySameFile && (simulatedMovedTo.Contains(originalFull) || (!simulatedMovedFrom.Contains(originalFull) && File.Exists(originalFull)))
+                : !isCaseOnlySameFile && File.Exists(originalFull);
+
+            if (targetExists)
+            {
+                skippedCount++;
+                items.Add(new TitleUndoEntryResult(entry.Old, entry.New, entry.BatchId, "skipped_conflict"));
+                continue;
+            }
+
+            if (dryRun)
+            {
+                simulatedMovedTo.Remove(currentFull);
+                simulatedMovedFrom.Add(currentFull);
+                simulatedMovedFrom.Remove(originalFull);
+                simulatedMovedTo.Add(originalFull);
+                items.Add(new TitleUndoEntryResult(entry.Old, entry.New, entry.BatchId, "would_revert"));
+                continue;
+            }
+
+            try
+            {
+                string? parentDir = Path.GetDirectoryName(originalFull);
+                if (!string.IsNullOrEmpty(parentDir))
+                    Directory.CreateDirectory(parentDir);
+
+                SafeFileMove(currentFull, originalFull);
+                renameLogDoc.Entries[idx].RevertedAt = UtcNowIso();
+                AtomicFile.WriteJson(logPath, renameLogDoc);
+
+                revertedCount++;
+                items.Add(new TitleUndoEntryResult(entry.Old, entry.New, entry.BatchId, "reverted"));
+            }
+            catch (Exception ex)
+            {
+                string msg = $"Undo failed ({entry.New} -> {entry.Old}): {ex.Message}";
+                errors.Add(msg);
+                failedCount++;
+                items.Add(new TitleUndoEntryResult(entry.Old, entry.New, entry.BatchId, "failed", msg));
+            }
+        }
+
+        return Task.FromResult(new TitleUndoResult
+        {
+            DryRun = dryRun,
+            LogPath = logPath,
+            SelectedBatchId = selectedBatchId,
+            TotalCandidates = selected.Count,
+            RevertedCount = revertedCount,
+            SkippedCount = skippedCount,
+            FailedCount = failedCount,
+            Items = items,
+            Errors = errors,
+        });
+    }
+
+    private static bool TryParseTimestamp(string? raw, out DateTimeOffset ts)
+    {
+        ts = default;
+        return !string.IsNullOrWhiteSpace(raw)
+               && DateTimeOffset.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind | DateTimeStyles.AssumeUniversal, out ts);
+    }
+
+    private static bool TryResolveSafeRelativePath(string rootFull, string? relativePath, out string resolvedFull)
+    {
+        resolvedFull = "";
+        if (string.IsNullOrWhiteSpace(relativePath))
+            return false;
+
+        if (Path.IsPathRooted(relativePath))
+            return false;
+
+        string normalized = relativePath.Replace('\\', '/');
+        if (normalized.StartsWith('/'))
+            return false;
+
+        // Reject Windows drive-letter prefixes such as "C:foo.mp4" even on non-Windows hosts.
+        if (normalized.Length >= 2 && char.IsAsciiLetter(normalized[0]) && normalized[1] == ':')
+            return false;
+
+        foreach (string seg in normalized.Split('/'))
+        {
+            if (seg == "..")
+                return false;
+        }
+
+        string osRel = normalized.Replace('/', Path.DirectorySeparatorChar);
+        string normRoot = Path.GetFullPath(rootFull).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        string prefix = normRoot + Path.DirectorySeparatorChar;
+        string candidate = Path.GetFullPath(Path.Combine(normRoot, osRel));
+
+        if (!candidate.StartsWith(prefix, GetPathComparison()))
+            return false;
+
+        resolvedFull = candidate;
         return true;
     }
 

@@ -89,7 +89,7 @@ public class MediaServerTests : IAsyncLifetime
         using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
         Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
         Assert.Equal("nwzl", doc.RootElement.GetProperty("service").GetString());
-        Assert.Equal("1.1.3", doc.RootElement.GetProperty("version").GetString());
+        Assert.Equal("1.1.4", doc.RootElement.GetProperty("version").GetString());
     }
 
     [Fact]

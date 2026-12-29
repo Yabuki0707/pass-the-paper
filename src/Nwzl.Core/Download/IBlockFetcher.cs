@@ -39,4 +39,16 @@ public interface IBlockFetcher : IDisposable
     /// <summary>下载 [start, end]（闭区间）的字节，按块回调 onChunk；回调顺序即字节顺序。</summary>
     Task FetchAsync(string url, Lane lane, long start, long end,
         Action<ReadOnlyMemory<byte>> onChunk, CancellationToken ct);
+
+    /// <summary>下载 [start, end]（闭区间）的字节，并附带自定义请求头。</summary>
+    Task FetchAsync(string url, Lane lane, long start, long end,
+        IReadOnlyDictionary<string, string>? headers,
+        Action<ReadOnlyMemory<byte>> onChunk, CancellationToken ct)
+        => FetchAsync(url, lane, start, end, onChunk, ct);
+
+    /// <summary>单流顺序下载（不支持 HTTP Range 时回退使用）。</summary>
+    Task FetchStreamAsync(string url, Lane lane,
+        IReadOnlyDictionary<string, string>? headers,
+        Action<ReadOnlyMemory<byte>> onChunk, CancellationToken ct)
+        => throw new FetchException(FetchErrorKind.Fatal, "single-stream download not supported by fetcher");
 }

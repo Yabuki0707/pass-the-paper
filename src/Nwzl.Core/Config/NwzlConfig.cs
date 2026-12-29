@@ -46,6 +46,7 @@ public sealed class NwzlConfig
     public List<ExternalResolverConfig> ExternalResolvers { get; set; } = new();
 
     public TitlePipelineConfig TitlePipeline { get; set; } = new();
+    public TranscodeConfig Transcode { get; set; } = new();
     public ManifestConfig Manifest { get; set; } = new();
     public ServerConfig Server { get; set; } = new();
 
@@ -196,6 +197,16 @@ public sealed class NamingRuleConfig
     /// Supports {folder} / {src} (immediate parent directory name), {relFolder}, {match}, {ep}/{episode}, {year}/{y}, {month}/{m}, {day}/{d}, {group:N}, {groupN}, and numeric formats such as :00, :D2, or :02d.
     /// </summary>
     public string? PrefixFormat { get; set; }
+}
+
+public sealed class TranscodeConfig
+{
+    /// <summary>Video encoder acceleration mode: cpu | none | auto | nvenc | qsv | vaapi.</summary>
+    public string HwAccel { get; set; } = "cpu";
+    /// <summary>Optional default CRF / quality value override.</summary>
+    public int? Crf { get; set; }
+    /// <summary>Optional VAAPI render device path (defaults to /dev/dri/renderD128).</summary>
+    public string? VaapiDevice { get; set; }
 }
 
 public sealed class ManifestConfig

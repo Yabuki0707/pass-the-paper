@@ -5,7 +5,7 @@ namespace Nwzl.Cli;
 
 public static class Program
 {
-    public const string Version = "1.1.3";
+    public const string Version = "1.1.4";
 
     public static async Task<int> Main(string[] args)
     {
@@ -110,14 +110,14 @@ public static class Program
           sources list|resolve [--url <u>|--file <f>] [--source <name>]
                                                          Inspect or resolve pikpak/direct/external sources
           archive build                                  Build download_archive.json & .csv
-          title run|apply|status [--apply-only] [--dry-run] [--limit <n>] [--only <kw>] [--force] [--preview-llm]
-                                                         AI vision title, optional tags & safe rename pipeline
+          title run|apply|status|undo [--apply-only] [--dry-run] [--limit <n>] [--only <kw>] [--force] [--preview-llm] [--batch <id>] [--last <n>] [--all] [--apply]
+                                                         AI vision title, optional tags, safe rename & undo pipeline
           manifest build [--incremental] [--force] [--no-sprites]
                                                          Build manifest.json, subtitles, thumbs & sprites
-          transcode [--apply] [--dry-run] [--replace] [--all] [--crf <n>] [--max-height <n>] [--out <dir>]
-                                                         Repair HEVC/incompatible videos to browser-friendly H.264
-          dedupe [--dry-run] [--move-to-trash] [--trash-dir <dir>] [--probe-dimensions] [--fast]
-                                                         Find exact duplicate videos and safely move to trash
+          transcode [--apply] [--dry-run] [--replace] [--all] [--crf <n>] [--max-height <n>] [--hwaccel <mode>] [--vaapi-device <dev>] [--out <dir>]
+                                                         Repair HEVC/incompatible videos to H.264 (optional nvenc/qsv/vaapi/auto)
+          dedupe [restore] [--dry-run] [--move-to-trash] [--trash-dir <dir>] [--log <path>] [--batch <id>] [--all] [--apply] [--probe-dimensions] [--fast]
+                                                         Find exact duplicates, safely move to trash, or restore from log
           serve [--host <h>] [--port <n>] [--allow-lan] [--https-pfx <path>] [--pin <p>] [--pwa-disguise <mode>] [--no-qr]
                                                          Serve local media library via hardened Kestrel + PWA + QR
           pipeline [--dry-run] [--apply-only] [--no-sprites]

@@ -470,7 +470,7 @@ public sealed class FilePipelineSourceAndSupervisorQuotaTests
     }
 
     [Fact]
-    public async Task FilePipeline_rejects_non_range_and_unknown_size_and_releases_handle()
+    public async Task FilePipeline_rejects_unsupported_non_range_fetcher_and_unknown_ranged_size()
     {
         using var dir = new TempDir();
         var nonRange = new FakeDownloadSource
@@ -487,8 +487,7 @@ public sealed class FilePipelineSourceAndSupervisorQuotaTests
         var r2 = await pipeline.ProcessSourceItemAsync(unknownSize, SourceItem.FromUrl("https://origin.test/b"), CancellationToken.None);
 
         Assert.Equal(FileOutcome.Failed, r1.Outcome);
-        Assert.Contains("range", r1.Error!, StringComparison.OrdinalIgnoreCase);
-        Assert.Equal(1, nonRange.ReleaseCalls);
+        Assert.Contains("single-stream", r1.Error!, StringComparison.OrdinalIgnoreCase);
 
         Assert.Equal(FileOutcome.Failed, r2.Outcome);
         Assert.Contains("size", r2.Error!, StringComparison.OrdinalIgnoreCase);

@@ -74,6 +74,38 @@ public static class MediaCommands
             return ExitCodes.Ok;
         }
 
+        if (sub == "undo")
+        {
+            var undoOpts = TitleUndoOptions.FromConfig(cfg);
+            if (cli.GetString("log") is string logPath) undoOpts.RenameLogFile = Path.GetFullPath(logPath);
+            if (cli.GetString("batch") is string batch) undoOpts.BatchId = batch;
+            if (cli.GetInt("last") is int last) undoOpts.LastCount = last;
+            if (cli.HasFlag("all")) undoOpts.All = true;
+            bool apply = cli.HasFlag("apply") || cli.HasFlag("execute");
+            undoOpts.Apply = apply && !cli.HasFlag("dry-run");
+            undoOpts.DryRun = !undoOpts.Apply;
+
+            var undoRes = await TitlePipeline.UndoAsync(undoOpts).ConfigureAwait(false);
+            int undoExit = undoRes.FailedCount > 0 ? ExitCodes.PartialFailure : ExitCodes.Ok;
+            string undoSummary = $"candidates={undoRes.TotalCandidates} reverted={undoRes.RevertedCount} skipped={undoRes.SkippedCount} failed={undoRes.FailedCount} dryRun={undoRes.DryRun}";
+
+            if (cli.Json)
+            {
+                var env = undoExit == ExitCodes.Ok
+                    ? JsonEnvelope<TitleUndoResult>.Success("title undo", undoRes, undoSummary)
+                    : JsonEnvelope<TitleUndoResult>.Failure("title undo", undoExit, undoSummary, "partial_failure", undoRes, undoSummary);
+                Program.EmitJson(env, cli.Compact);
+            }
+            else
+            {
+                Console.WriteLine($"title undo: {undoSummary}");
+                if (undoOpts.DryRun && undoRes.Items.Any(i => i.Status == "would_revert"))
+                    Console.WriteLine("  (dry-run only; pass --apply to revert renames on disk)");
+                foreach (var e in undoRes.Errors.Take(10)) Console.Error.WriteLine($"  err: {e}");
+            }
+            return undoExit;
+        }
+
         if (sub is not ("run" or "apply"))
         {
             string msg = $"unknown title subcommand: {sub}";
@@ -263,6 +295,8 @@ public static class MediaCommands
         if (cli.GetInt("crf") is int crf) opts.Crf = crf;
         if (cli.GetInt("max-height") is int maxH) opts.MaxHeight = maxH;
         if (cli.GetString("audio-bitrate") is string ab) opts.AudioBitrate = ab;
+        if (cli.GetString("hwaccel") is string hw) opts.HwAccel = hw;
+        if (cli.GetString("vaapi-device") is string vaapiDev) opts.VaapiDevice = vaapiDev;
         if (cli.GetInt("concurrency") is int conc) opts.Concurrency = conc;
         if (cli.GetString("only") is string only) opts.OnlyFilter = only;
         if (cli.GetInt("limit") is int limit) opts.Limit = limit;
@@ -270,7 +304,17 @@ public static class MediaCommands
         if (!cli.Json)
             opts.OnProgress = ev => Console.WriteLine($"[{ev.Type}] {ev.File ?? ""} {ev.Message ?? ""}".Trim());
 
-        var res = await Transcoder.RunAsync(opts).ConfigureAwait(false);
+        TranscodeResult res;
+        try
+        {
+            res = await Transcoder.RunAsync(opts).ConfigureAwait(false);
+        }
+        catch (ArgumentException ex)
+        {
+            if (cli.Json) Program.EmitJson(JsonEnvelope<object>.Failure("transcode", ExitCodes.ConfigError, ex.Message, "invalid_config"), cli.Compact);
+            else Console.Error.WriteLine($"ERROR: {ex.Message}");
+            return ExitCodes.ConfigError;
+        }
         int exitCode = res.Failed > 0 ? ExitCodes.PartialFailure : ExitCodes.Ok;
         string summary = $"scanned={res.Scanned} matched={res.Matched} planned={res.Planned} transcoded={res.Transcoded} skipped={res.Skipped} failed={res.Failed} dryRun={res.DryRun}";
 
@@ -294,6 +338,37 @@ public static class MediaCommands
     public static async Task<int> RunDedupeAsync(string cfgPath, CliArgs cli)
     {
         var cfg = NwzlConfig.Load(cfgPath);
+        if (cli.GetSubcommand("") == "restore")
+        {
+            var restoreOpts = DedupeRestoreOptions.FromConfig(cfg);
+            if (cli.GetString("log") is string restoreLog) restoreOpts.LogFile = Path.GetFullPath(restoreLog);
+            if (cli.GetString("batch") is string batch) restoreOpts.Batch = batch;
+            if (cli.HasFlag("all")) restoreOpts.All = true;
+            bool apply = cli.HasFlag("apply") || cli.HasFlag("execute");
+            restoreOpts.Apply = apply && !cli.HasFlag("dry-run");
+            restoreOpts.DryRun = !restoreOpts.Apply;
+
+            var restoreRes = await DedupeTool.RestoreAsync(restoreOpts).ConfigureAwait(false);
+            int restoreExit = restoreRes.FailedCount > 0 ? ExitCodes.PartialFailure : ExitCodes.Ok;
+            string restoreSummary = $"batches={restoreRes.BatchesProcessed} candidates={restoreRes.TotalCandidates} restored={restoreRes.RestoredCount} skipped={restoreRes.SkippedCount} failed={restoreRes.FailedCount} dryRun={restoreRes.DryRun}";
+
+            if (cli.Json)
+            {
+                var env = restoreExit == ExitCodes.Ok
+                    ? JsonEnvelope<DedupeRestoreResult>.Success("dedupe restore", restoreRes, restoreSummary)
+                    : JsonEnvelope<DedupeRestoreResult>.Failure("dedupe restore", restoreExit, restoreSummary, "partial_failure", restoreRes, restoreSummary);
+                Program.EmitJson(env, cli.Compact);
+            }
+            else
+            {
+                Console.WriteLine($"dedupe restore: {restoreSummary}");
+                if (restoreOpts.DryRun && restoreRes.Items.Any(i => i.Status == "would_restore"))
+                    Console.WriteLine("  (dry-run only; pass --apply to restore files from trash)");
+                foreach (var e in restoreRes.Errors.Take(10)) Console.Error.WriteLine($"  err: {e}");
+            }
+            return restoreExit;
+        }
+
         var opts = DedupeOptions.FromConfig(cfg);
         if (cli.GetString("trash-dir") is string trash) opts.TrashDir = Path.GetFullPath(trash);
         if (cli.GetString("log") is string logPath) opts.LogFile = Path.GetFullPath(logPath);

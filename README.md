@@ -117,9 +117,7 @@ flowchart LR
   ```
 - **stdout JSON 契约**：退出码 `0` 并输出单个 JSON 对象：`{ "url", "fileName", "size", "supportsRange", "headers" }`。
 - **安全约束**：参数严格经 `ProcessStartInfo.ArgumentList` 传递（无 Shell 拼接）；超时强杀进程树；错误消息自动脱敏 `env` 值、查询串与令牌；拒绝非 `http(s)` URL 与 CR/LF header 注入。
-- **当前已知局限**：
-  - 外部解析器返回的自定义 `headers` 已清洗保留，但 `HttpBlockFetcher` 暂未逐请求转发（强制校验 Cookie/Referer 的直链当前需本地代理中转）。
-  - 当前 `FilePipeline` 分片续传要求直链支持 HTTP `Range`。
+- **传输能力**：`HttpBlockFetcher` 逐请求转发清洗后的 `headers`（忽略 `Range`/`Host`/`Content-Length` 与 CR/LF，自定义 `User-Agent` 不重复），并对 `supportsRange: false`（含未知 `size`）提供单流顺序下载兜底；`nwzl run --from-file` 接入 `RenameMap` 与 `DuplicateMap` 防重下。
 
 ### 核心命令速查
 
@@ -129,9 +127,9 @@ flowchart LR
 | `nwzl sources` | `list` / `resolve` 管理 `pikpak` / `direct` / `external` | `ArgumentList` 零注入、超时杀树、脱敏报错 |
 | `nwzl lanes` | 探测/重启启用的 `usque` 通道（不碰 `direct`） | Windows `netstat` + Linux `ss`/`lsof`/`/proc` 防 PID 复用 |
 | `nwzl archive build` | 归档重复项与 `rename-log.json` 改名链 | UTF-8 BOM + RFC-4180 CSV |
-| `nwzl title` | 视觉 AI 改名 + 可选非污染标签 | `preserveSeriesPrefixes`、`prefixFormat` 模板（兼容 `:00`/`:D2`/`:02d`）、前缀不占 `maxTitleLength` 预算、可选 `reasoningEffort`（如 `low`/`none`） |
-| `nwzl dedupe` | 字节指纹 + 全量 SHA-256 去重 | 默认 dry-run，仅移 `.nwzl_trash/` + `dedupe-log.json` |
-| `nwzl transcode` | 修复 HEVC/不兼容格式为 H.264/AAC MP4 `faststart` | 默认 dry-run，临时编码 + `ffprobe` 校验通过再替换，`--replace` 留 `.bak` |
+| `nwzl title` | 视觉 AI 改名 + 可选非污染标签 + `undo` 回滚 | `preserveSeriesPrefixes`、`prefixFormat` 模板（兼容 `:00`/`:D2`/`:02d`）、前缀不占 `maxTitleLength` 预算、可选 `reasoningEffort`（如 `low`/`none`）、`title undo` 按批/链式倒序回滚 |
+| `nwzl dedupe` | 字节指纹 + 全量 SHA-256 去重 + `restore` 还原 | 默认 dry-run，仅移 `.nwzl_trash/` + `dedupe-log.json`，`dedupe restore` 可一键按批/全量撤回 |
+| `nwzl transcode` | 修复 HEVC/不兼容格式为 H.264/AAC MP4 `faststart` | 默认 dry-run，支持 `--hwaccel cpu\|auto\|nvenc\|qsv\|vaapi`（失败回退 `libx264`），临时编码 + `ffprobe` 校验通过再替换，`--replace` 留 `.bak` |
 | `nwzl manifest build` | 增量索引、字幕发现、单遍雪碧图 | 摘要标题优先、自动清理过期缩略图 |
 | `nwzl serve` | Kestrel HTTP/2 HTTPS + PWA 伪装 + `--pin` + `.srt→VTT` + ASCII QR | 禁未授权 `0.0.0.0`、常量时间 PIN + 防爆破 `429` + 服务端登出撤销 |
 
@@ -187,7 +185,7 @@ dotnet test NaWoZhiLai.slnx -c Release
 
 ### 测试边界（诚实声明）
 
-- **已验证**：`.NET 10 Release` 编译、275 项单元测试、`windows-latest` + `ubuntu-latest` CI 矩阵、离线黑盒验收（二维码真实解码、PIN 防爆破、登出吊销、`.srt→VTT`、穿越拦截、`dedupe`/`transcode`/`IDownloadSource`）。
+- **已验证**：`.NET 10 Release` 编译、304 项单元测试、`windows-latest` + `ubuntu-latest` CI 矩阵、离线黑盒验收（二维码真实解码、PIN 防爆破、登出吊销、`.srt→VTT`、穿越拦截、`dedupe`/`restore`/`title undo`/`transcode`/`IDownloadSource`）。
 - **离线无法代验**：真实 PikPak `4126` 轮换与 20G 配额截断、多路真 `usque` 吞吐、真 Chrome LevelDB 活态同步、外部视觉模型出词质量、手机端自签 HTTPS 信任、第三方解析工具长期稳定性。
 
 ### 详细文档

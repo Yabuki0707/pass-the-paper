@@ -97,11 +97,11 @@
       emit('progress', { id: id });
     },
 
-    /** 正在看、还没看完的（按最近观看时间排序） */
+    /** 正在看、还没看完的（按最近观看时间排序，阈值与播放器续播逻辑保持一致） */
     inProgress: function () {
       return Object.keys(progress)
-        .map(function (id) { return { id: id, t: progress[id].t, d: progress[id].d, at: progress[id].at || 0 }; })
-        .filter(function (p) { return p.d > 0 && p.t > 5 && p.t < p.d - 5; })
+        .map(function (id) { return { id: id, t: progress[id].t, d: progress[id].d, at: progress[id].at || 0, done: !!progress[id].done }; })
+        .filter(function (p) { return !p.done && p.d > 0 && p.t > 3 && p.t < p.d - 4; })
         .sort(function (a, b) { return b.at - a.at; });
     },
 

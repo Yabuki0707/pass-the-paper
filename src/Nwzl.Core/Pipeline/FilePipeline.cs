@@ -125,8 +125,8 @@ public sealed class FilePipeline
     /// Downloads items resolved through an <see cref="IDownloadSource"/> using the same multi-lane
     /// <see cref="BlockScheduler"/>, <see cref="DownloadState"/>, <see cref="LaneRegistry"/>,
     /// <see cref="DownloadMonitor"/>, rename/duplicate skip checks, and link-refresh loop.
-    /// Note: <see cref="IBlockFetcher"/> does not currently accept per-request custom headers from
-    /// <see cref="ResolvedDownload.Headers"/>.
+    /// Supports per-request <see cref="ResolvedDownload.Headers"/> and single-stream fallback when
+    /// <see cref="ResolvedDownload.SupportsRange"/> is <see langword="false"/> (including unknown size).
     /// </summary>
     public async Task<IReadOnlyList<FileResult>> RunAsync(
         IDownloadSource source,
@@ -217,16 +217,10 @@ public sealed class FilePipeline
                 }
             }
 
-            if (size <= 0)
+            if (size <= 0 && current.SupportsRange)
             {
                 await TryReleaseSourceAsync(source, effectiveItem, current, ct).ConfigureAwait(false);
                 return Fail(file, "resolved download size is unknown");
-            }
-
-            if (!current.SupportsRange)
-            {
-                await TryReleaseSourceAsync(source, effectiveItem, current, ct).ConfigureAwait(false);
-                return Fail(file, "source does not support HTTP range requests");
             }
 
             if (!string.IsNullOrEmpty(current.Handle))
@@ -240,6 +234,8 @@ public sealed class FilePipeline
                 rec,
                 dest,
                 current.Url,
+                current.Headers,
+                current.SupportsRange,
                 async token =>
                 {
                     ResolvedDownload? refreshed;
@@ -253,13 +249,11 @@ public sealed class FilePipeline
                     }
                     catch (Exception ex)
                     {
-                        return (null, ex.Message);
+                        return (null, null, current.SupportsRange, ex.Message);
                     }
 
                     if (refreshed is null || string.IsNullOrWhiteSpace(refreshed.Url))
-                        return (null, "link refresh unavailable");
-                    if (!refreshed.SupportsRange)
-                        return (null, "source does not support HTTP range requests");
+                        return (null, null, current.SupportsRange, "link refresh unavailable");
 
                     current = refreshed;
                     if (!string.IsNullOrEmpty(refreshed.Handle))
@@ -267,7 +261,7 @@ public sealed class FilePipeline
                         rec.OwnId = refreshed.Handle;
                         _state.Save();
                     }
-                    return (refreshed.Url, null);
+                    return (refreshed.Url, refreshed.Headers, refreshed.SupportsRange, null);
                 },
                 token => TryReleaseSourceAsync(source, effectiveItem, current, token),
                 ct).ConfigureAwait(false);
@@ -349,6 +343,8 @@ public sealed class FilePipeline
                 rec,
                 dest,
                 url,
+                headers: null,
+                supportsRange: true,
                 async token =>
                 {
                     string? fresh;
@@ -366,7 +362,7 @@ public sealed class FilePipeline
                         _state.Save();
                         fresh = await gateway.GetUrlAsync(ownId, f.Size, token).ConfigureAwait(false);
                     }
-                    return fresh is null ? (null, "own copy disappeared") : (fresh, null);
+                    return fresh is null ? (null, null, true, "own copy disappeared") : (fresh, null, true, null);
                 },
                 token => TryDeleteOwnAsync(ownId, token),
                 ct).ConfigureAwait(false);
@@ -457,12 +453,24 @@ public sealed class FilePipeline
         FileRecord rec,
         string dest,
         string url,
-        Func<CancellationToken, Task<(string? Url, string? Error)>> refreshUrl,
+        IReadOnlyDictionary<string, string>? headers,
+        bool supportsRange,
+        Func<CancellationToken, Task<(string? Url, IReadOnlyDictionary<string, string>? Headers, bool SupportsRange, string? Error)>> refreshUrl,
         Func<CancellationToken, Task> onCompleted,
         CancellationToken ct)
     {
         for (int attempt = 1; attempt <= _maxLinkRefresh; attempt++)
         {
+            if (!supportsRange)
+            {
+                return await DownloadSingleStreamWithRefreshAsync(
+                    f, rec, dest, url, headers, refreshUrl, onCompleted, ct,
+                    remainingRefreshes: _maxLinkRefresh - attempt + 1).ConfigureAwait(false);
+            }
+
+            if (f.Size <= 0)
+                return Fail(f, "resolved download size is unknown");
+
             var state = DownloadState.Load(dest + ".dlstate.json", f.Size)
                         ?? DownloadState.Create(f.Size, TotalConns());
             using var target = new FileBlockTarget(dest, f.Size);
@@ -471,7 +479,7 @@ public sealed class FilePipeline
             var saver = SaveLoopAsync(state, dest + ".dlstate.json", saveCts.Token);
             try
             {
-                await scheduler.RunAsync(url, state, ct, OnProgress).ConfigureAwait(false);
+                await scheduler.RunAsync(url, state, headers, ct, OnProgress).ConfigureAwait(false);
                 // Stop saver loop before removing .dlstate.json so it cannot rewrite the deleted file.
                 if (state.IsComplete && File.Exists(dest) && new FileInfo(dest).Length == f.Size)
                 {
@@ -489,9 +497,11 @@ public sealed class FilePipeline
             catch (LinkExpiredException)
             {
                 state.Save(dest + ".dlstate.json");
-                var (fresh, failError) = await refreshUrl(ct).ConfigureAwait(false);
+                var (fresh, freshHeaders, freshSupportsRange, failError) = await refreshUrl(ct).ConfigureAwait(false);
                 if (fresh is null) return Fail(f, failError ?? "own copy disappeared");
                 url = fresh;
+                headers = freshHeaders;
+                supportsRange = freshSupportsRange;
                 await Task.Delay(1000, ct).ConfigureAwait(false);
                 continue;
             }
@@ -507,6 +517,155 @@ public sealed class FilePipeline
             }
         }
         return Fail(f, "link refresh attempts exhausted");
+    }
+
+    private async Task<FileResult> DownloadSingleStreamWithRefreshAsync(
+        ShareFile f,
+        FileRecord rec,
+        string dest,
+        string url,
+        IReadOnlyDictionary<string, string>? headers,
+        Func<CancellationToken, Task<(string? Url, IReadOnlyDictionary<string, string>? Headers, bool SupportsRange, string? Error)>> refreshUrl,
+        Func<CancellationToken, Task> onCompleted,
+        CancellationToken ct,
+        int remainingRefreshes)
+    {
+        var primaryLanes = _registry.Groups
+            .Select(g => g.Primary)
+            .Where(l => l.Config.Enabled)
+            .ToArray();
+        if (primaryLanes.Length == 0)
+            return Fail(f, "no enabled download lanes available");
+
+        void SyncLaneStatus(Lane lane)
+            => _monitor?.SetLaneState(lane.Name, lane.Health.StatusAt(_clock.Now), lane.Health.DispatchWeight);
+
+        string tempPath = dest + ".nwzl_stream.tmp";
+        long expectedSize = f.Size;
+        int laneCursor = 0;
+        int maxLaneAttempts = Math.Max(1, Math.Max(primaryLanes.Length, _maxAttemptsPerBlock));
+        string lastError = "single-stream download failed";
+
+        try
+        {
+            for (int refresh = 1; refresh <= Math.Max(1, remainingRefreshes); refresh++)
+            {
+                bool linkExpired = false;
+                for (int attempt = 1; attempt <= maxLaneAttempts; attempt++)
+                {
+                    ct.ThrowIfCancellationRequested();
+
+                    var now = _clock.Now;
+                    Lane? lane = null;
+                    for (int offset = 0; offset < primaryLanes.Length; offset++)
+                    {
+                        int idx = (laneCursor + offset) % primaryLanes.Length;
+                        if (primaryLanes[idx].Health.IsUsable(now))
+                        {
+                            lane = primaryLanes[idx];
+                            laneCursor = (idx + 1) % primaryLanes.Length;
+                            break;
+                        }
+                        SyncLaneStatus(primaryLanes[idx]);
+                    }
+                    if (lane is null)
+                        return Fail(f, lastError);
+
+                    TryDeleteFile(tempPath);
+                    long received = 0;
+                    var speed = new SpeedMeter();
+                    var t0 = _clock.Now;
+
+                    try
+                    {
+                        await using (var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 131072))
+                        {
+                            await _fetcher.FetchStreamAsync(url, lane, headers, chunk =>
+                            {
+                                fs.Write(chunk.Span);
+                                received += chunk.Length;
+                                speed.Add(chunk.Length, _clock.Now);
+                                OnProgress?.Invoke(new DownloadProgress(
+                                    received,
+                                    expectedSize > 0 ? expectedSize : received,
+                                    0,
+                                    1,
+                                    speed.RateAt(_clock.Now)));
+                            }, ct).ConfigureAwait(false);
+                            await fs.FlushAsync(ct).ConfigureAwait(false);
+                        }
+
+                        if (expectedSize > 0 && received != expectedSize)
+                            throw new FetchException(FetchErrorKind.Transient,
+                                $"stream size mismatch: received {received}/{expectedSize}");
+
+                        double secs = Math.Max(0.001, (_clock.Now - t0).TotalSeconds);
+                        lane.Health.RecordSuccess(_clock.Now, _clock.Now - t0, received / secs);
+                        SyncLaneStatus(lane);
+
+                        File.Move(tempPath, dest, overwrite: true);
+                        TryDeleteFile(dest + ".dlstate.json");
+                        if (rec.Size <= 0 && received > 0) rec.Size = received;
+                        rec.Status = "done";
+                        rec.OwnId = null;
+                        _state.Save();
+                        await onCompleted(ct).ConfigureAwait(false);
+                        OnProgress?.Invoke(new DownloadProgress(
+                            received,
+                            expectedSize > 0 ? expectedSize : received,
+                            1,
+                            1,
+                            speed.RateAt(_clock.Now)));
+                        return new FileResult(f, FileOutcome.Done);
+                    }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (FetchException fex)
+                    {
+                        TryDeleteFile(tempPath);
+                        lane.Health.RecordFailure(_clock.Now);
+                        lane.Health.NoteErrorKind(fex.Kind.ToString());
+                        lastError = fex.Message;
+                        if (fex.Kind == FetchErrorKind.LinkExpired)
+                        {
+                            SyncLaneStatus(lane);
+                            linkExpired = true;
+                            break;
+                        }
+                        if (fex.Kind == FetchErrorKind.Throttled)
+                            lane.Health.ForceCooldown(_clock.Now);
+                        SyncLaneStatus(lane);
+                        if (fex.Kind == FetchErrorKind.Fatal)
+                            return Fail(f, fex.Message);
+                    }
+                    catch (Exception ex)
+                    {
+                        TryDeleteFile(tempPath);
+                        lane.Health.RecordFailure(_clock.Now);
+                        SyncLaneStatus(lane);
+                        lastError = ex.Message;
+                    }
+                }
+
+                if (!linkExpired)
+                    return Fail(f, lastError);
+
+                var (fresh, freshHeaders, _, failError) = await refreshUrl(ct).ConfigureAwait(false);
+                if (fresh is null)
+                    return Fail(f, failError ?? "link refresh unavailable");
+                url = fresh;
+                headers = freshHeaders;
+                await Task.Delay(1000, ct).ConfigureAwait(false);
+            }
+
+            return Fail(f, "link refresh attempts exhausted");
+        }
+        finally
+        {
+            TryDeleteFile(tempPath);
+        }
     }
 
     private static async Task TryReleaseSourceAsync(

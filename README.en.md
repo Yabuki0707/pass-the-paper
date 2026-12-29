@@ -96,7 +96,8 @@ nwzl serve --config .\local\nwzl.json --host 0.0.0.0 --port 8080 --allow-lan --p
 ```
 
 - **External resolver contract (`IDownloadSource`)**: `externalResolvers` are routed ahead of built-in `pikpak` and `direct`, executed via `ProcessStartInfo.ArgumentList` (no shell interpolation), timeout tree-kill, redacted error messages, and stdout JSON `{ "url", "fileName", "size", "supportsRange", "headers" }`.
-  - *Known limitations*: per-request `headers` forwarding in `HttpBlockFetcher` is planned (use a local proxy if cookies/headers are required), and chunked resume requires HTTP `Range`.
+  - Per-request sanitized `headers` are forwarded by `HttpBlockFetcher`, `supportsRange: false` (including unknown `size`) falls back to single-stream download, and `--from-file` honors `RenameMap` / `DuplicateMap`.
+- **Undo & hardware acceleration**: `nwzl dedupe restore` and `nwzl title undo` default to dry-run (`--apply` to execute); `nwzl transcode` supports `--hwaccel cpu|auto|nvenc|qsv|vaapi` with automatic fallback to `libx264`.
 - **Title pipeline options**: `preserveSeriesPrefixes`, `namingRules[].preservePrefix`, `namingRules[].prefixFormat` (supports `{folder}`, `{ep:00}` / `{ep:02d}`, `{month}`, `{day}`, `{group:N}`), `enableTags`, and optional `reasoningEffort` (`low` / `medium` / `high` / `none`).
 - **Agent-first CLI**: every command emits `--json` (`schemaVersion: "1.0"`) with exit codes `0/1/2/3/4/5/6/10/11/130`. Run `nwzl schema` for the live contract.
 - **Env vars**: `NWZL_API_PROXY` · `NWZL_LLM_API_KEY` · `NWZL_LLM_BASE_URL` · `NWZL_LLM_MODEL` · `NWZL_SERVER_PFX_PASSWORD` · `NWZL_SERVER_PIN` · `NWZL_FFMPEG_DIR`.

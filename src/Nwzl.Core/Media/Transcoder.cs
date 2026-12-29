@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using Nwzl.Core.Common;
 using Nwzl.Core.Config;
 
@@ -46,7 +47,8 @@ public sealed record TranscodeItemResult(
     long OutputSize = 0,
     string? BackupPath = null,
     string? Error = null,
-    IReadOnlyList<string>? PlannedArgs = null);
+    IReadOnlyList<string>? PlannedArgs = null,
+    string? VideoEncoder = null);
 
 /// <summary>Execution options for <see cref="Transcoder"/>.</summary>
 public sealed class TranscoderOptions
@@ -60,6 +62,8 @@ public sealed class TranscoderOptions
     public int Crf { get; set; } = 23;
     public int MaxHeight { get; set; } = 0;
     public string AudioBitrate { get; set; } = "128k";
+    public string HwAccel { get; set; } = "cpu";
+    public string? VaapiDevice { get; set; }
     public int Concurrency { get; set; } = 1;
     public string? OnlyFilter { get; set; }
     public int? Limit { get; set; }
@@ -79,6 +83,9 @@ public sealed class TranscoderOptions
     /// <summary>Optional test seam replacing ffmpeg execution (inputPath, tempOutputPath, args, ct).</summary>
     public Func<string, string, IReadOnlyList<string>, CancellationToken, Task<ProcessResult>>? Encoder { get; set; }
 
+    /// <summary>Optional test seam replacing <c>ffmpeg -hide_banner -encoders</c> discovery.</summary>
+    public Func<string, CancellationToken, Task<IReadOnlySet<string>>>? EncoderListProvider { get; set; }
+
     public static TranscoderOptions FromConfig(NwzlConfig cfg)
     {
         ArgumentNullException.ThrowIfNull(cfg);
@@ -86,6 +93,9 @@ public sealed class TranscoderOptions
         {
             LibraryRoot = cfg.ResolveLibraryRoot(),
             FfmpegDir = string.IsNullOrWhiteSpace(cfg.FfmpegDir) ? null : cfg.Resolve(cfg.FfmpegDir),
+            Crf = cfg.Transcode.Crf ?? 23,
+            HwAccel = string.IsNullOrWhiteSpace(cfg.Transcode.HwAccel) ? "cpu" : cfg.Transcode.HwAccel,
+            VaapiDevice = cfg.Transcode.VaapiDevice,
             SkipDirs = new List<string>(cfg.Manifest.SkipDirs),
             AllowedExtensions = new List<string>(cfg.Server.AllowedExtensions),
         };
@@ -102,6 +112,7 @@ public sealed class TranscodeResult
     public int Skipped { get; init; }
     public int Failed { get; init; }
     public bool DryRun { get; init; }
+    public string? SelectedEncoder { get; init; }
     public string? ReportPath { get; init; }
     public IReadOnlyList<TranscodeItemResult> Items { get; init; } = Array.Empty<TranscodeItemResult>();
     public IReadOnlyList<string> Errors { get; init; } = Array.Empty<string>();
@@ -147,6 +158,11 @@ public static class Transcoder
             throw new InvalidOperationException("ffmpeg not found; configure FfmpegDir or install ffmpeg.");
         if (options.MediaProber is null && string.IsNullOrEmpty(ffprobePath))
             throw new InvalidOperationException("ffprobe not found; configure FfmpegDir or install ffmpeg.");
+
+        if (ffmpegPath is null && options.EncoderListProvider is null)
+            ffmpegPath = FfmpegLocator.FindTool("ffmpeg", options.FfmpegDir);
+
+        string selectedEncoder = await ResolveVideoEncoderAsync(options, ffmpegPath, ct).ConfigureAwait(false);
 
         var errors = new List<string>();
         var errorLock = new object();
@@ -241,7 +257,7 @@ public static class Transcoder
         {
             foreach (var item in toEncode)
             {
-                var args = BuildFfmpegArgs(item.FullPath, item.OutputPath, item.Probe.Height, options);
+                var args = BuildFfmpegArgs(item.FullPath, item.OutputPath, item.Probe.Height, options, selectedEncoder);
                 planned++;
                 var r = new TranscodeItemResult(
                     item.RelativePath,
@@ -255,7 +271,8 @@ public static class Transcoder
                     item.Size,
                     "planned",
                     item.Reason,
-                    PlannedArgs: args);
+                    PlannedArgs: args,
+                    VideoEncoder: selectedEncoder);
                 results.Add(r);
                 Emit(options, new TranscodeProgressEvent(
                     "plan",
@@ -290,7 +307,7 @@ public static class Transcoder
                         Done: Volatile.Read(ref doneCounter),
                         Total: totalToRun));
 
-                    var outcome = await TranscodeOneAsync(item, ffmpegPath, ffprobePath, options, ct).ConfigureAwait(false);
+                    var outcome = await TranscodeOneAsync(item, ffmpegPath, ffprobePath, options, selectedEncoder, ct).ConfigureAwait(false);
                     lock (resultsLock) results.Add(outcome);
 
                     if (outcome.Status == "transcoded")
@@ -359,6 +376,7 @@ public static class Transcoder
             Skipped = skipped,
             Failed = failed,
             DryRun = options.DryRun,
+            SelectedEncoder = selectedEncoder,
             ReportPath = reportPath,
             Items = orderedItems,
             Errors = errors,
@@ -389,38 +407,203 @@ public static class Transcoder
         return (false, "already_compatible");
     }
 
-    /// <summary>Builds ffmpeg arguments for H.264/yuv420p/AAC faststart MP4 transcoding.</summary>
+    private static readonly Regex EncoderLineRegex = new(
+        @"^\s*[VAS\.][F\.][S\.][X\.][B\.][D\.]\s+([a-z0-9_]+)(?:\s|$)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        TimeSpan.FromMilliseconds(200));
+
+    /// <summary>
+    /// Resolves the H.264 video encoder according to <see cref="TranscoderOptions.HwAccel"/>.
+    /// Does not invoke ffmpeg for CPU mode. Falls back to <c>libx264</c> if hardware encoder probing fails or is unavailable.
+    /// </summary>
+    public static async Task<string> ResolveVideoEncoderAsync(
+        TranscoderOptions options,
+        string? ffmpegPath = null,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        string hw = (options.HwAccel ?? "").Trim().ToLowerInvariant();
+        if (hw is "" or "cpu" or "none" or "x264" or "libx264")
+            return "libx264";
+
+        if (hw is not ("auto" or "nvenc" or "qsv" or "vaapi"))
+            throw new ArgumentException(
+                $"Unsupported HwAccel value '{options.HwAccel}'. Expected one of: cpu, none, auto, nvenc, qsv, vaapi.",
+                nameof(options));
+
+        IReadOnlySet<string> available;
+        try
+        {
+            if (options.EncoderListProvider is not null)
+            {
+                available = await options.EncoderListProvider(ffmpegPath ?? "ffmpeg", ct).ConfigureAwait(false);
+            }
+            else if (!string.IsNullOrEmpty(ffmpegPath))
+            {
+                available = await ProbeAvailableEncodersAsync(ffmpegPath, ct).ConfigureAwait(false);
+            }
+            else
+            {
+                return "libx264";
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            return "libx264";
+        }
+
+        if (available is null || available.Count == 0)
+            return "libx264";
+
+        static bool Has(IReadOnlySet<string> set, string name)
+            => set.Contains(name) || set.Any(x => string.Equals(x, name, StringComparison.OrdinalIgnoreCase));
+
+        return hw switch
+        {
+            "auto" => Has(available, "h264_nvenc") ? "h264_nvenc"
+                : Has(available, "h264_qsv") ? "h264_qsv"
+                : Has(available, "h264_vaapi") ? "h264_vaapi"
+                : "libx264",
+            "nvenc" => Has(available, "h264_nvenc") ? "h264_nvenc" : "libx264",
+            "qsv" => Has(available, "h264_qsv") ? "h264_qsv" : "libx264",
+            "vaapi" => Has(available, "h264_vaapi") ? "h264_vaapi" : "libx264",
+            _ => "libx264",
+        };
+    }
+
+    /// <summary>Parses encoder names from <c>ffmpeg -hide_banner -encoders</c> output.</summary>
+    public static IReadOnlySet<string> ParseAvailableEncoders(string output)
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(output)) return set;
+
+        using var reader = new StringReader(output);
+        string? line;
+        while ((line = reader.ReadLine()) is not null)
+        {
+            var m = EncoderLineRegex.Match(line);
+            if (m.Success)
+                set.Add(m.Groups[1].Value);
+        }
+        return set;
+    }
+
+    private static async Task<IReadOnlySet<string>> ProbeAvailableEncodersAsync(
+        string ffmpegPath,
+        CancellationToken ct)
+    {
+        var res = await ProcessProbe.RunCaptureAsync(
+            ffmpegPath,
+            new[] { "-hide_banner", "-encoders" },
+            TimeSpan.FromSeconds(15),
+            ct).ConfigureAwait(false);
+        if (res.ExitCode != 0)
+            return new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        return ParseAvailableEncoders(res.StdOut);
+    }
+
+    /// <summary>Builds ffmpeg arguments for H.264/yuv420p/AAC faststart MP4 transcoding using <c>libx264</c>.</summary>
     public static IReadOnlyList<string> BuildFfmpegArgs(
         string inputPath,
         string outputPath,
         int sourceHeight,
         TranscoderOptions options)
+        => BuildFfmpegArgs(inputPath, outputPath, sourceHeight, options, "libx264");
+
+    /// <summary>Builds ffmpeg arguments for H.264/AAC faststart MP4 transcoding with the specified encoder.</summary>
+    public static IReadOnlyList<string> BuildFfmpegArgs(
+        string inputPath,
+        string outputPath,
+        int sourceHeight,
+        TranscoderOptions options,
+        string videoEncoder)
     {
         ArgumentNullException.ThrowIfNull(options);
         int crf = Math.Clamp(options.Crf, 0, 51);
+        string crfStr = crf.ToString(CultureInfo.InvariantCulture);
         string audioBitrate = string.IsNullOrWhiteSpace(options.AudioBitrate) ? "128k" : options.AudioBitrate.Trim();
+        string encoder = string.IsNullOrWhiteSpace(videoEncoder) ? "libx264" : videoEncoder.Trim().ToLowerInvariant();
+        bool needScale = options.MaxHeight > 0 && sourceHeight > options.MaxHeight;
 
-        var args = new List<string>(20)
+        var args = new List<string>(24)
         {
             "-v", "error",
             "-y",
-            "-i", inputPath,
         };
 
-        if (options.MaxHeight > 0 && sourceHeight > options.MaxHeight)
+        if (encoder == "h264_vaapi")
+        {
+            string device = string.IsNullOrWhiteSpace(options.VaapiDevice)
+                ? "/dev/dri/renderD128"
+                : options.VaapiDevice.Trim();
+            args.Add("-vaapi_device");
+            args.Add(device);
+        }
+
+        args.Add("-i");
+        args.Add(inputPath);
+
+        if (encoder == "h264_vaapi")
+        {
+            string vf = needScale
+                ? $"scale=-2:{options.MaxHeight},format=nv12,hwupload"
+                : "format=nv12,hwupload";
+            args.Add("-vf");
+            args.Add(vf);
+        }
+        else if (needScale)
         {
             args.Add("-vf");
             args.Add($"scale=-2:{options.MaxHeight}");
         }
 
-        args.Add("-c:v");
-        args.Add("libx264");
-        args.Add("-pix_fmt");
-        args.Add("yuv420p");
-        args.Add("-crf");
-        args.Add(crf.ToString(CultureInfo.InvariantCulture));
-        args.Add("-preset");
-        args.Add("medium");
+        switch (encoder)
+        {
+            case "h264_nvenc":
+                args.Add("-c:v");
+                args.Add("h264_nvenc");
+                args.Add("-pix_fmt");
+                args.Add("yuv420p");
+                args.Add("-preset");
+                args.Add("p4");
+                args.Add("-rc");
+                args.Add("vbr");
+                args.Add("-cq");
+                args.Add(crfStr);
+                break;
+
+            case "h264_qsv":
+                args.Add("-c:v");
+                args.Add("h264_qsv");
+                args.Add("-pix_fmt");
+                args.Add("nv12");
+                args.Add("-global_quality");
+                args.Add(crfStr);
+                break;
+
+            case "h264_vaapi":
+                args.Add("-c:v");
+                args.Add("h264_vaapi");
+                args.Add("-qp");
+                args.Add(crfStr);
+                break;
+
+            default:
+                args.Add("-c:v");
+                args.Add("libx264");
+                args.Add("-pix_fmt");
+                args.Add("yuv420p");
+                args.Add("-crf");
+                args.Add(crfStr);
+                args.Add("-preset");
+                args.Add("medium");
+                break;
+        }
+
         args.Add("-c:a");
         args.Add("aac");
         args.Add("-b:a");
@@ -437,6 +620,7 @@ public static class Transcoder
         string? ffmpegPath,
         string? ffprobePath,
         TranscoderOptions options,
+        string selectedEncoder,
         CancellationToken ct)
     {
         string targetDir = Path.GetDirectoryName(item.OutputPath) ?? Path.GetDirectoryName(item.FullPath)!;
@@ -444,7 +628,8 @@ public static class Transcoder
 
         string stem = Path.GetFileNameWithoutExtension(item.OutputPath);
         string tempOut = Path.Combine(targetDir, $".{stem}.{Guid.NewGuid():N}.nwzl_tmp.mp4");
-        var args = BuildFfmpegArgs(item.FullPath, tempOut, item.Probe.Height, options);
+        string activeEncoder = string.IsNullOrWhiteSpace(selectedEncoder) ? "libx264" : selectedEncoder;
+        var args = BuildFfmpegArgs(item.FullPath, tempOut, item.Probe.Height, options, activeEncoder);
 
         try
         {
@@ -457,51 +642,90 @@ public static class Transcoder
                     item.Probe.VCodec, item.Probe.ACodec, item.Probe.Width, item.Probe.Height,
                     item.Probe.Duration, item.Size, "failed", item.Reason,
                     Error: $"Target already exists and would be overwritten: {item.OutputPath}",
-                    PlannedArgs: args);
+                    PlannedArgs: args, VideoEncoder: activeEncoder);
             }
 
-            ProcessResult encRes;
-            if (options.Encoder is not null)
+            FileInfo tempInfo;
+            while (true)
             {
-                encRes = await options.Encoder(item.FullPath, tempOut, args, ct).ConfigureAwait(false);
-            }
-            else
-            {
-                var timeout = TimeSpan.FromSeconds(Math.Clamp(options.EncodeTimeoutSeconds, 30, 86400));
-                encRes = await ProcessProbe.RunCaptureAsync(ffmpegPath!, args, timeout, ct).ConfigureAwait(false);
-            }
+                ct.ThrowIfCancellationRequested();
+                args = BuildFfmpegArgs(item.FullPath, tempOut, item.Probe.Height, options, activeEncoder);
 
-            if (encRes.TimedOut || encRes.ExitCode != 0)
-            {
-                string err = encRes.TimedOut
-                    ? "ffmpeg timed out."
-                    : $"ffmpeg exited with code {encRes.ExitCode}: {encRes.StdErr.Trim()}";
+                ProcessResult encRes;
+                try
+                {
+                    if (options.Encoder is not null)
+                    {
+                        encRes = await options.Encoder(item.FullPath, tempOut, args, ct).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        var timeout = TimeSpan.FromSeconds(Math.Clamp(options.EncodeTimeoutSeconds, 30, 86400));
+                        encRes = await ProcessProbe.RunCaptureAsync(ffmpegPath!, args, timeout, ct).ConfigureAwait(false);
+                    }
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex) when (!string.Equals(activeEncoder, "libx264", StringComparison.OrdinalIgnoreCase))
+                {
+                    TryDeleteTempFile(tempOut);
+                    Emit(options, new TranscodeProgressEvent(
+                        "fallback",
+                        UtcNowIso(),
+                        File: item.RelativePath,
+                        Output: item.OutputPath,
+                        Reason: activeEncoder,
+                        Message: $"Encoder '{activeEncoder}' failed ({ex.Message}); retrying with libx264."));
+                    activeEncoder = "libx264";
+                    continue;
+                }
+
+                string? attemptError = null;
+                tempInfo = new FileInfo(tempOut);
+                if (encRes.TimedOut || encRes.ExitCode != 0)
+                {
+                    attemptError = encRes.TimedOut
+                        ? "ffmpeg timed out."
+                        : $"ffmpeg exited with code {encRes.ExitCode}: {encRes.StdErr.Trim()}";
+                }
+                else if (!tempInfo.Exists || tempInfo.Length <= 0)
+                {
+                    attemptError = "ffmpeg produced an empty or missing output file.";
+                }
+                else
+                {
+                    var verified = await ProbeMediaAsync(tempOut, ffprobePath, options, ct).ConfigureAwait(false);
+                    if (verified is null || verified.Duration <= 0 || !string.Equals(verified.VCodec, "h264", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string actual = verified is null ? "probe_failed" : $"duration={verified.Duration},vcodec={verified.VCodec}";
+                        attemptError = $"Output verification failed ({actual}).";
+                    }
+                }
+
+                if (attemptError is null)
+                    break;
+
+                if (!string.Equals(activeEncoder, "libx264", StringComparison.OrdinalIgnoreCase) && !ct.IsCancellationRequested)
+                {
+                    TryDeleteTempFile(tempOut);
+                    Emit(options, new TranscodeProgressEvent(
+                        "fallback",
+                        UtcNowIso(),
+                        File: item.RelativePath,
+                        Output: item.OutputPath,
+                        Reason: activeEncoder,
+                        Message: $"Encoder '{activeEncoder}' failed ({attemptError}); retrying with libx264."));
+                    activeEncoder = "libx264";
+                    continue;
+                }
+
                 return new TranscodeItemResult(
                     item.RelativePath, item.FullPath, item.OutputPath,
                     item.Probe.VCodec, item.Probe.ACodec, item.Probe.Width, item.Probe.Height,
                     item.Probe.Duration, item.Size, "failed", item.Reason,
-                    Error: err, PlannedArgs: args);
-            }
-
-            var tempInfo = new FileInfo(tempOut);
-            if (!tempInfo.Exists || tempInfo.Length <= 0)
-            {
-                return new TranscodeItemResult(
-                    item.RelativePath, item.FullPath, item.OutputPath,
-                    item.Probe.VCodec, item.Probe.ACodec, item.Probe.Width, item.Probe.Height,
-                    item.Probe.Duration, item.Size, "failed", item.Reason,
-                    Error: "ffmpeg produced an empty or missing output file.", PlannedArgs: args);
-            }
-
-            var verified = await ProbeMediaAsync(tempOut, ffprobePath, options, ct).ConfigureAwait(false);
-            if (verified is null || verified.Duration <= 0 || !string.Equals(verified.VCodec, "h264", StringComparison.OrdinalIgnoreCase))
-            {
-                string actual = verified is null ? "probe_failed" : $"duration={verified.Duration},vcodec={verified.VCodec}";
-                return new TranscodeItemResult(
-                    item.RelativePath, item.FullPath, item.OutputPath,
-                    item.Probe.VCodec, item.Probe.ACodec, item.Probe.Width, item.Probe.Height,
-                    item.Probe.Duration, item.Size, "failed", item.Reason,
-                    Error: $"Output verification failed ({actual}).", PlannedArgs: args);
+                    Error: attemptError, PlannedArgs: args, VideoEncoder: activeEncoder);
             }
 
             long outputSize = tempInfo.Length;
@@ -542,7 +766,7 @@ public static class Transcoder
                 item.RelativePath, item.FullPath, item.OutputPath,
                 item.Probe.VCodec, item.Probe.ACodec, item.Probe.Width, item.Probe.Height,
                 item.Probe.Duration, item.Size, "transcoded", item.Reason,
-                OutputSize: outputSize, BackupPath: backupPath, PlannedArgs: args);
+                OutputSize: outputSize, BackupPath: backupPath, PlannedArgs: args, VideoEncoder: activeEncoder);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -554,7 +778,7 @@ public static class Transcoder
                 item.RelativePath, item.FullPath, item.OutputPath,
                 item.Probe.VCodec, item.Probe.ACodec, item.Probe.Width, item.Probe.Height,
                 item.Probe.Duration, item.Size, "failed", item.Reason,
-                Error: ex.Message, PlannedArgs: args);
+                Error: ex.Message, PlannedArgs: args, VideoEncoder: activeEncoder);
         }
         finally
         {

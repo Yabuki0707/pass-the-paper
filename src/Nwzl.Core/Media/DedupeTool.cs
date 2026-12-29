@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Nwzl.Core.Common;
 using Nwzl.Core.Config;
 
@@ -35,7 +36,52 @@ public sealed record DedupeMoveEntry(
     string Sha256,
     long Size,
     string KeeperRelativePath,
-    string MovedAt);
+    string MovedAt,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RestoredAt = null);
+
+/// <summary>Execution options for <see cref="DedupeTool.RestoreAsync"/>.</summary>
+public sealed class DedupeRestoreOptions
+{
+    public string LibraryRoot { get; set; } = "";
+    public string? LogFile { get; set; }
+    public string? Batch { get; set; }
+    public bool All { get; set; } = false;
+    public bool DryRun { get; set; } = true;
+    public bool Apply { get; set; } = false;
+
+    public static DedupeRestoreOptions FromConfig(NwzlConfig cfg)
+    {
+        ArgumentNullException.ThrowIfNull(cfg);
+        return new DedupeRestoreOptions
+        {
+            LibraryRoot = cfg.ResolveLibraryRoot(),
+        };
+    }
+}
+
+/// <summary>Per-entry outcome returned by <see cref="DedupeTool.RestoreAsync"/>.</summary>
+public sealed record DedupeRestoreEntryResult(
+    string OriginalPath,
+    string TrashPath,
+    string Status,
+    string Batch,
+    long Size,
+    string? Error = null);
+
+/// <summary>Structured summary returned by <see cref="DedupeTool.RestoreAsync"/>.</summary>
+public sealed class DedupeRestoreResult
+{
+    public bool DryRun { get; init; }
+    public int BatchesProcessed { get; init; }
+    public int TotalCandidates { get; init; }
+    public int RestoredCount { get; init; }
+    public long RestoredBytes { get; init; }
+    public int SkippedCount { get; init; }
+    public int FailedCount { get; init; }
+    public IReadOnlyList<string> LogPaths { get; init; } = Array.Empty<string>();
+    public IReadOnlyList<DedupeRestoreEntryResult> Items { get; init; } = Array.Empty<DedupeRestoreEntryResult>();
+    public IReadOnlyList<string> Errors { get; init; } = Array.Empty<string>();
+}
 
 /// <summary>On-disk undo manifest written atomically when moving duplicate files to trash.</summary>
 public sealed class DedupeLogDocument
@@ -453,6 +499,274 @@ public static class DedupeTool
             if (!File.Exists(candidate)) return candidate;
             n++;
         }
+    }
+
+    private static readonly JsonSerializerOptions LogReadOpts = new()
+    {
+        PropertyNameCaseInsensitive = true,
+    };
+
+    /// <summary>
+    /// Restores duplicate files previously moved to trash by <see cref="RunAsync"/>.
+    /// Defaults to dry-run unless <see cref="DedupeRestoreOptions.Apply"/> is <c>true</c>.
+    /// Never overwrites existing files and rejects restore targets outside <see cref="DedupeRestoreOptions.LibraryRoot"/>.
+    /// </summary>
+    public static Task<DedupeRestoreResult> RestoreAsync(
+        DedupeRestoreOptions options,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        if (string.IsNullOrWhiteSpace(options.LibraryRoot) && string.IsNullOrWhiteSpace(options.LogFile))
+            throw new ArgumentException("LibraryRoot or LogFile is required.", nameof(options));
+
+        bool dryRun = !options.Apply;
+        var errors = new List<string>();
+        var items = new List<DedupeRestoreEntryResult>();
+        var discoveredLogs = new List<(string LogPath, string Batch, DateTimeOffset CreatedAt, DedupeLogDocument Doc)>();
+
+        if (!string.IsNullOrWhiteSpace(options.LogFile))
+        {
+            string explicitPath = Path.GetFullPath(options.LogFile);
+            if (!File.Exists(explicitPath))
+            {
+                errors.Add($"Dedupe log not found: {explicitPath}");
+                return Task.FromResult(new DedupeRestoreResult
+                {
+                    DryRun = dryRun,
+                    Errors = errors,
+                });
+            }
+
+            if (TryLoadDedupeLog(explicitPath, errors, out var doc))
+            {
+                string batch = Path.GetFileName(Path.GetDirectoryName(explicitPath) ?? "") ?? "";
+                DateTimeOffset createdAt = ParseCreatedAt(doc.CreatedAt);
+                discoveredLogs.Add((explicitPath, batch, createdAt, doc));
+            }
+        }
+        else
+        {
+            string rootFull = Path.GetFullPath(options.LibraryRoot);
+            string trashRoot = Path.Combine(rootFull, ".nwzl_trash");
+            var candidatePaths = new List<string>();
+
+            if (Directory.Exists(trashRoot))
+            {
+                string topLog = Path.Combine(trashRoot, "dedupe-log.json");
+                if (File.Exists(topLog))
+                    candidatePaths.Add(topLog);
+
+                try
+                {
+                    foreach (string subDir in Directory.EnumerateDirectories(trashRoot))
+                    {
+                        string subLog = Path.Combine(subDir, "dedupe-log.json");
+                        if (File.Exists(subLog))
+                            candidatePaths.Add(subLog);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    errors.Add($"Failed scanning trash directory ({trashRoot}): {ex.Message}");
+                }
+            }
+
+            foreach (string logPath in candidatePaths)
+            {
+                if (TryLoadDedupeLog(logPath, errors, out var doc))
+                {
+                    string batch = Path.GetFileName(Path.GetDirectoryName(logPath) ?? "") ?? "";
+                    DateTimeOffset createdAt = ParseCreatedAt(doc.CreatedAt);
+                    discoveredLogs.Add((logPath, batch, createdAt, doc));
+                }
+            }
+
+            discoveredLogs.Sort((a, b) =>
+            {
+                int cmp = b.CreatedAt.CompareTo(a.CreatedAt);
+                return cmp != 0 ? cmp : StringComparer.OrdinalIgnoreCase.Compare(b.Batch, a.Batch);
+            });
+
+            if (!string.IsNullOrWhiteSpace(options.Batch))
+            {
+                string wantedBatch = options.Batch.Trim();
+                discoveredLogs = discoveredLogs
+                    .Where(l => string.Equals(l.Batch, wantedBatch, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+            }
+        }
+
+        List<(string LogPath, string Batch, DateTimeOffset CreatedAt, DedupeLogDocument Doc)> selectedLogs;
+        if (options.All)
+        {
+            selectedLogs = discoveredLogs;
+        }
+        else if (discoveredLogs.Count == 0)
+        {
+            selectedLogs = new List<(string, string, DateTimeOffset, DedupeLogDocument)>();
+        }
+        else
+        {
+            var latestPending = discoveredLogs.FirstOrDefault(l =>
+                l.Doc.Moves.Any(m => string.IsNullOrWhiteSpace(m.RestoredAt)));
+            selectedLogs = latestPending.LogPath is not null
+                ? new List<(string, string, DateTimeOffset, DedupeLogDocument)> { latestPending }
+                : new List<(string, string, DateTimeOffset, DedupeLogDocument)> { discoveredLogs[0] };
+        }
+
+        int totalCandidates = 0;
+        int restoredCount = 0;
+        long restoredBytes = 0;
+        int skippedCount = 0;
+        int failedCount = 0;
+        var logPaths = new List<string>(selectedLogs.Count);
+
+        foreach (var (logPath, batch, _, doc) in selectedLogs)
+        {
+            ct.ThrowIfCancellationRequested();
+            logPaths.Add(logPath);
+
+            string? effectiveRoot = !string.IsNullOrWhiteSpace(options.LibraryRoot)
+                ? Path.GetFullPath(options.LibraryRoot)
+                : (!string.IsNullOrWhiteSpace(doc.LibraryRoot) ? Path.GetFullPath(doc.LibraryRoot) : null);
+
+            for (int i = doc.Moves.Count - 1; i >= 0; i--)
+            {
+                ct.ThrowIfCancellationRequested();
+                var entry = doc.Moves[i];
+                if (!string.IsNullOrWhiteSpace(entry.RestoredAt))
+                    continue;
+
+                totalCandidates++;
+
+                if (string.IsNullOrWhiteSpace(effectiveRoot))
+                {
+                    string msg = $"Cannot verify LibraryRoot for restore entry ({entry.OriginalPath}).";
+                    errors.Add(msg);
+                    failedCount++;
+                    items.Add(new DedupeRestoreEntryResult(entry.OriginalPath, entry.TrashPath, "failed", batch, entry.Size, msg));
+                    continue;
+                }
+
+                if (string.IsNullOrWhiteSpace(entry.OriginalPath))
+                {
+                    string msg = "OriginalPath is empty in dedupe log.";
+                    errors.Add(msg);
+                    failedCount++;
+                    items.Add(new DedupeRestoreEntryResult(entry.OriginalPath, entry.TrashPath, "failed", batch, entry.Size, msg));
+                    continue;
+                }
+
+                string origFull = Path.IsPathRooted(entry.OriginalPath)
+                    ? Path.GetFullPath(entry.OriginalPath)
+                    : Path.GetFullPath(Path.Combine(effectiveRoot, entry.OriginalPath));
+
+                if (!IsPathStrictlyInsideRoot(origFull, effectiveRoot))
+                {
+                    string msg = $"Rejected path traversal outside LibraryRoot: {entry.OriginalPath}";
+                    errors.Add(msg);
+                    failedCount++;
+                    items.Add(new DedupeRestoreEntryResult(entry.OriginalPath, entry.TrashPath, "failed", batch, entry.Size, msg));
+                    continue;
+                }
+
+                string trashFull = string.IsNullOrWhiteSpace(entry.TrashPath) ? "" : Path.GetFullPath(entry.TrashPath);
+                if (string.IsNullOrEmpty(trashFull) || !File.Exists(trashFull))
+                {
+                    skippedCount++;
+                    items.Add(new DedupeRestoreEntryResult(origFull, entry.TrashPath, "missing_trash", batch, entry.Size));
+                    continue;
+                }
+
+                if (File.Exists(origFull))
+                {
+                    skippedCount++;
+                    items.Add(new DedupeRestoreEntryResult(origFull, trashFull, "skipped_conflict", batch, entry.Size));
+                    continue;
+                }
+
+                if (dryRun)
+                {
+                    items.Add(new DedupeRestoreEntryResult(origFull, trashFull, "would_restore", batch, entry.Size));
+                    continue;
+                }
+
+                try
+                {
+                    string? parentDir = Path.GetDirectoryName(origFull);
+                    if (!string.IsNullOrEmpty(parentDir))
+                        Directory.CreateDirectory(parentDir);
+
+                    File.Move(trashFull, origFull, overwrite: false);
+                    doc.Moves[i] = entry with { RestoredAt = DateTimeOffset.UtcNow.ToString("o", CultureInfo.InvariantCulture) };
+                    AtomicFile.WriteJson(logPath, doc);
+
+                    restoredCount++;
+                    restoredBytes += entry.Size;
+                    items.Add(new DedupeRestoreEntryResult(origFull, trashFull, "restored", batch, entry.Size));
+                }
+                catch (Exception ex)
+                {
+                    string msg = $"Restore failed ({entry.OriginalPath}): {ex.Message}";
+                    errors.Add(msg);
+                    failedCount++;
+                    items.Add(new DedupeRestoreEntryResult(origFull, trashFull, "failed", batch, entry.Size, msg));
+                }
+            }
+        }
+
+        return Task.FromResult(new DedupeRestoreResult
+        {
+            DryRun = dryRun,
+            BatchesProcessed = selectedLogs.Count,
+            TotalCandidates = totalCandidates,
+            RestoredCount = restoredCount,
+            RestoredBytes = restoredBytes,
+            SkippedCount = skippedCount,
+            FailedCount = failedCount,
+            LogPaths = logPaths,
+            Items = items,
+            Errors = errors,
+        });
+    }
+
+    private static bool TryLoadDedupeLog(string logPath, List<string> errors, out DedupeLogDocument doc)
+    {
+        doc = new DedupeLogDocument();
+        try
+        {
+            string text = File.ReadAllText(logPath);
+            var parsed = JsonSerializer.Deserialize<DedupeLogDocument>(text, LogReadOpts);
+            if (parsed is null)
+            {
+                errors.Add($"Empty dedupe log: {logPath}");
+                return false;
+            }
+            parsed.Moves ??= new List<DedupeMoveEntry>();
+            doc = parsed;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            errors.Add($"Failed reading dedupe log ({logPath}): {ex.Message}");
+            return false;
+        }
+    }
+
+    private static DateTimeOffset ParseCreatedAt(string? raw)
+    {
+        if (!string.IsNullOrWhiteSpace(raw)
+            && DateTimeOffset.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind | DateTimeStyles.AssumeUniversal, out var dto))
+            return dto;
+        return DateTimeOffset.MinValue;
+    }
+
+    private static bool IsPathStrictlyInsideRoot(string candidateFullPath, string rootFullPath)
+    {
+        string normRoot = Path.GetFullPath(rootFullPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        string prefix = normRoot + Path.DirectorySeparatorChar;
+        string normCandidate = Path.GetFullPath(candidateFullPath);
+        return normCandidate.StartsWith(prefix, GetPathComparison());
     }
 
     private static StringComparison GetPathComparison()

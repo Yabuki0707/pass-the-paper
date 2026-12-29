@@ -172,6 +172,8 @@ public static class RunCommand
         var laneRegistry = BuildRegistry(cfg);
         string stateFull = cfg.ResolveStateFile();
         var state = new PipelineState(Path.GetDirectoryName(stateFull) ?? cfg.BaseDir, Path.GetFileName(stateFull));
+        var renameMap = RenameMap.Load(cfg.Resolve(cfg.TitlePipeline.RenameLogFile));
+        var duplicates = DuplicateMap.Load(cfg.ResolveDuplicatesFile());
         string outDir = cfg.ResolveOutDir();
 
         if (dryRun)
@@ -181,7 +183,7 @@ public static class RunCommand
                 var src = registry.Resolve(u, effectiveSource);
                 return new { source = src?.Name ?? "none", kind = src?.Kind ?? "none", url = MaskQuery(u) };
             }).ToList();
-            var preview = new { dryRun = true, count = routed.Count, outDir, items = routed };
+            var preview = new { dryRun = true, count = routed.Count, outDir, renameMapEntries = renameMap.Count, items = routed };
             if (cli.Json) Program.EmitJson(JsonEnvelope<object>.Success("run", preview, $"dry-run: {routed.Count} source URL(s)"), cli.Compact);
             else Console.WriteLine($"dry-run: {routed.Count} source URL(s) -> {outDir}");
             return ExitCodes.Ok;
@@ -195,7 +197,7 @@ public static class RunCommand
 
         try
         {
-            var pipeline = new FilePipeline(new HttpBlockFetcher(), state, outDir, laneRegistry, monitor: monitor);
+            var pipeline = new FilePipeline(new HttpBlockFetcher(), state, outDir, laneRegistry, renameMap: renameMap, duplicates: duplicates, monitor: monitor);
             int ok = 0, failed = 0, skipped = 0;
             var errors = new List<string>();
             foreach (var u in urls)

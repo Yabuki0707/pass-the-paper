@@ -50,6 +50,10 @@ public sealed class RenameMap
             if (!doc.RootElement.TryGetProperty("entries", out var entries)) return map;
             foreach (var e in entries.EnumerateArray())
             {
+                if (e.TryGetProperty("revertedAt", out var rev)
+                    && rev.ValueKind == JsonValueKind.String
+                    && !string.IsNullOrWhiteSpace(rev.GetString()))
+                    continue;
                 string? oldRel = e.TryGetProperty("old", out var o) ? o.GetString() : null;
                 string? newRel = e.TryGetProperty("new", out var n) ? n.GetString() : null;
                 if (string.IsNullOrEmpty(oldRel) || string.IsNullOrEmpty(newRel)) continue;

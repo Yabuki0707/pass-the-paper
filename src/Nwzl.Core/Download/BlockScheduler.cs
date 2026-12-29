@@ -31,8 +31,13 @@ public sealed class BlockScheduler
         _monitor = monitor;
     }
 
-    public async Task RunAsync(string url, DownloadState state, CancellationToken ct,
+    public Task RunAsync(string url, DownloadState state, CancellationToken ct,
         Action<DownloadProgress>? onProgress = null)
+        => RunAsync(url, state, headers: null, ct, onProgress);
+
+    public async Task RunAsync(string url, DownloadState state,
+        IReadOnlyDictionary<string, string>? headers,
+        CancellationToken ct, Action<DownloadProgress>? onProgress = null)
     {
         var queue = new BlockingCollection<int>();
         foreach (var i in state.Pending) queue.Add(i);
@@ -179,7 +184,7 @@ public sealed class BlockScheduler
                 activeByLane.AddOrUpdate(lane.Name, 1, (_, v) => v + 1);
                 try
                 {
-                    await _fetcher.FetchAsync(url, lane, start, end, chunk =>
+                    await _fetcher.FetchAsync(url, lane, start, end, headers, chunk =>
                     {
                         _target.WriteAt(start + written, chunk.Span);
                         written += chunk.Length;
