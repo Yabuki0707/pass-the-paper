@@ -189,6 +189,11 @@ public sealed class NamingRuleConfig
     public int DayGroup { get; set; } = 2;
     /// <summary>When true, mechanically prepend the matched prefix onto the final renamed filename.</summary>
     public bool PreservePrefix { get; set; } = false;
+    /// <summary>
+    /// Optional prefix template rendered when this rule matches the file stem (takes precedence over <see cref="PreservePrefix"/> when set).
+    /// Supports {folder} / {src} (immediate parent directory name), {relFolder}, {match}, {ep}/{episode}, {year}/{y}, {month}/{m}, {day}/{d}, {group:N}, {groupN}, and numeric formats such as :00, :D2, or :02d.
+    /// </summary>
+    public string? PrefixFormat { get; set; }
 }
 
 public sealed class ManifestConfig

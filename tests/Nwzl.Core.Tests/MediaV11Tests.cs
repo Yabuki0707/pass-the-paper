@@ -606,4 +606,203 @@ public sealed class MediaV11Tests : IDisposable
         Assert.Equal("cycA.mp4", map.Resolve("Series", "cycA.mp4"));
         Assert.Equal("root_done.mp4", map.Resolve("", "root_raw.mp4"));
     }
+
+    [Fact]
+    public async Task TitlePipeline_PreservedPrefix_DoesNotConsumeMaxTitleLengthBudget()
+    {
+        string lib = SubPath("lib");
+        string stateDir = SubPath("state", "titles");
+        Directory.CreateDirectory(stateDir);
+
+        // 38-char pure title ending with '！' (within maxTitleLength=40).
+        string pureTitle38 = "晨光海港纪录片 渔船离港穿行薄雾之间 码头灯塔与海鸥剪影交错静谧长镜头画面！";
+        Assert.Equal(38, pureTitle38.Length);
+        string prefix = "工作室甲 番外"; // 7 chars + 1 space = 8 extra chars -> total 46 > 40!
+
+        // Case 1: already renamed with prefix + full 38-char title, cache stores pure 38-char title.
+        string alreadyRenamed = WriteFileBytes(SubPath("lib", "工作室甲", $"{prefix} {pureTitle38}.mp4"), Encoding.UTF8.GetBytes("case-1-already-ok"));
+        string key1 = ContentFingerprint.ComputeContentKey(alreadyRenamed).Key;
+        File.WriteAllText(Path.Combine(stateDir, $"{key1}.json"), JsonSerializer.Serialize(new
+        {
+            contentKey = key1,
+            status = "ok",
+            title = pureTitle38,
+            summary = "s",
+            promptVersion = 1,
+        }));
+
+        // Case 2: already renamed, cache stores the full prefixed 48-char title (7-char prefix + space + exact 40-char body).
+        string fullPrefixedTitle = $"{prefix} {pureTitle38}";
+        string alreadyRenamed2 = WriteFileBytes(SubPath("lib", "工作室甲", $"{fullPrefixedTitle} 2.mp4"), Encoding.UTF8.GetBytes("case-2-prefixed-cache"));
+        string key2 = ContentFingerprint.ComputeContentKey(alreadyRenamed2).Key;
+        File.WriteAllText(Path.Combine(stateDir, $"{key2}.json"), JsonSerializer.Serialize(new
+        {
+            contentKey = key2,
+            status = "ok",
+            title = $"{fullPrefixedTitle} 2",
+            summary = "s",
+            promptVersion = 1,
+        }));
+
+        // Case 3: file with built-in prefix renamed to a full 40-char title keeps all 40 chars.
+        string pureTitle40 = new string('山', 39) + "！";
+        Assert.Equal(40, pureTitle40.Length);
+        string builtInRaw = WriteFileBytes(SubPath("lib", "工作室甲", "第08期 raw_name.mp4"), Encoding.UTF8.GetBytes("case-3-builtin-40"));
+        string key3 = ContentFingerprint.ComputeContentKey(builtInRaw).Key;
+        File.WriteAllText(Path.Combine(stateDir, $"{key3}.json"), JsonSerializer.Serialize(new
+        {
+            contentKey = key3,
+            status = "ok",
+            title = pureTitle40,
+            summary = "s",
+            promptVersion = 1,
+        }));
+
+        var res = await TitlePipeline.RunAsync(new TitlePipelineOptions
+        {
+            Config = new TitlePipelineConfig
+            {
+                MaxTitleLength = 40,
+                PreserveSeriesPrefixes = true,
+                NamingRules = new List<NamingRuleConfig>
+                {
+                    new()
+                    {
+                        Name = "keep_folder_prefix",
+                        Pattern = @"^([^\s]+)\s+(?:第\d+期(?:\s*预告)?|番外|\d+月\d+日)(?=$|\s)",
+                        Kind = "ep",
+                        PreservePrefix = true,
+                    },
+                },
+            },
+            LibraryRoot = lib,
+            StateDir = stateDir,
+            RenameLogFile = SubPath("state", "rename-log.json"),
+            SummariesFile = SubPath("data", "summaries.json"),
+            ApplyOnly = true,
+            DryRun = true,
+        });
+
+        Assert.Equal(2, res.Skipped); // Case 1 & Case 2 must NOT be proposed for truncation rename!
+        Assert.Single(res.DryRunItems);
+        Assert.Equal($"工作室甲/第08期 {pureTitle40}.mp4", res.DryRunItems[0].ProposedRelativePath);
+    }
+
+    [Fact]
+    public async Task TitlePipeline_PrefixFormat_GeneratesFolderEpisodeDateAndExtraPrefixes()
+    {
+        string lib = SubPath("lib");
+        string stateDir = SubPath("state", "titles");
+        Directory.CreateDirectory(stateDir);
+
+        var items = new[]
+        {
+            // Raw file without any prefix -> generated via {folder} 第{ep:02d}期 (Python-style format)
+            ("工作室甲", "demo_source_50_4907.mp4", "城市黄昏延时摄影", "工作室甲/工作室甲 第50期 城市黄昏延时摄影.mp4"),
+            // Single-digit episode zero-padded via {ep:00}
+            ("工作室甲", "demo_source_5_1001.mp4", "海岸线航拍", "工作室甲/工作室甲 第05期 海岸线航拍.mp4"),
+            // Nested directory -> {folder} uses immediate parent directory name (系列乙)
+            ("Group/系列乙", "ep7_preview.mp4", "幕后花絮预告", "Group/系列乙/系列乙 第07期 预告 幕后花絮预告.mp4"),
+            // Date rule -> {folder} {month}月{day}日
+            ("系列丙", "clip_3_14.mp4", "春日公园漫步", "系列丙/系列丙 3月14日 春日公园漫步.mp4"),
+            // Extra rule -> {folder} 番外
+            ("工作室甲", "bonus_bts.mp4", "灯光调试记录", "工作室甲/工作室甲 番外 灯光调试记录.mp4"),
+            // Already-renamed file hits preservePrefix rule first -> not overwritten by prefixFormat
+            ("工作室甲", "工作室甲 番外 demo_source_99_1111.mp4", "已有完整标题！", "工作室甲/工作室甲 番外 已有完整标题！.mp4"),
+            // Root-level file -> empty {folder} trimmed cleanly with no leading space
+            ("", "demo_source_3_2222.mp4", "根目录样片", "第03期 根目录样片.mp4"),
+            // Missing required capture group -> rule skipped safely, falls back to bare title
+            ("系列丙", "no_digits_here.mp4", "无期号记录", "系列丙/无期号记录.mp4"),
+        };
+
+        for (int i = 0; i < items.Length; i++)
+        {
+            var (folder, fileName, title, _) = items[i];
+            string full = string.IsNullOrEmpty(folder)
+                ? SubPath("lib", fileName)
+                : SubPath(new[] { "lib" }.Concat(folder.Split('/')).Append(fileName).ToArray());
+            string p = WriteFileBytes(full, Encoding.UTF8.GetBytes($"prefix-format-video-{i}"));
+            string key = ContentFingerprint.ComputeContentKey(p).Key;
+            File.WriteAllText(Path.Combine(stateDir, $"{key}.json"), JsonSerializer.Serialize(new
+            {
+                contentKey = key,
+                status = "ok",
+                title,
+                summary = "s",
+                promptVersion = 1,
+            }));
+        }
+
+        var res = await TitlePipeline.RunAsync(new TitlePipelineOptions
+        {
+            Config = new TitlePipelineConfig
+            {
+                PreserveSeriesPrefixes = true,
+                NamingRules = new List<NamingRuleConfig>
+                {
+                    new()
+                    {
+                        Name = "keep_existing",
+                        Pattern = @"^([^\s]+)\s+(?:第\d+期(?:\s*预告)?|番外|\d+月\d+日)(?=$|\s)",
+                        Kind = "ep",
+                        PreservePrefix = true,
+                    },
+                    new()
+                    {
+                        Name = "ep_preview",
+                        Pattern = @"(?i)ep(\d+)_preview",
+                        Kind = "ep_preview",
+                        EpisodeGroup = 1,
+                        PrefixFormat = "{folder} 第{ep:00}期 预告",
+                    },
+                    new()
+                    {
+                        Name = "date_clip",
+                        Pattern = @"clip_(\d{1,2})_(\d{1,2})",
+                        Kind = "date",
+                        MonthGroup = 1,
+                        DayGroup = 2,
+                        PrefixFormat = "{folder} {month}月{day}日",
+                    },
+                    new()
+                    {
+                        Name = "raw_source_ep",
+                        Pattern = @"_(\d+)_\d+$",
+                        Kind = "ep",
+                        EpisodeGroup = 1,
+                        PrefixFormat = "{folder} 第{ep:02d}期",
+                    },
+                    new()
+                    {
+                        Name = "extra_clip",
+                        Pattern = @"(?i)bonus",
+                        Kind = "extra",
+                        PrefixFormat = "{folder} 番外",
+                    },
+                    new()
+                    {
+                        Name = "missing_group_guard",
+                        Pattern = @"no_digits_here",
+                        Kind = "ep",
+                        EpisodeGroup = 1,
+                        PrefixFormat = "{folder} 第{ep:00}期",
+                    },
+                },
+            },
+            LibraryRoot = lib,
+            StateDir = stateDir,
+            RenameLogFile = SubPath("state", "rename-log.json"),
+            SummariesFile = SubPath("data", "summaries.json"),
+            ApplyOnly = true,
+            DryRun = true,
+        });
+
+        Assert.Equal(items.Length, res.DryRunItems.Count);
+        foreach (var (folder, fileName, _, expectedNewRel) in items)
+        {
+            string oldRel = string.IsNullOrEmpty(folder) ? fileName : $"{folder}/{fileName}";
+            var actual = res.DryRunItems.Single(x => x.OldRelativePath == oldRel);
+            Assert.Equal(expectedNewRel, actual.ProposedRelativePath);
+        }
+    }
 }

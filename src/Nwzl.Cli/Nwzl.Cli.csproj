@@ -7,7 +7,7 @@
     <Nullable>enable</Nullable>
     <RootNamespace>Nwzl.Cli</RootNamespace>
     <AssemblyName>nwzl</AssemblyName>
-    <Version>1.1.0</Version>
+    <Version>1.1.1</Version>
     <Description>NaWoZhiLai (拿我纸来) Agent-first CLI for multi-lane downloading, AI media curation, manifest indexing, and local HTTPS playback.</Description>
   </PropertyGroup>
 

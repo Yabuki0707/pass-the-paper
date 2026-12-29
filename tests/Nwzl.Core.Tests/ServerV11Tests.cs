@@ -101,7 +101,7 @@ public sealed class ServerV11Tests : IDisposable
         {
             Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
             Assert.Equal("nwzl", doc.RootElement.GetProperty("service").GetString());
-            Assert.Equal("1.1.0", doc.RootElement.GetProperty("version").GetString());
+            Assert.Equal("1.1.1", doc.RootElement.GetProperty("version").GetString());
         }
 
         using var root = await client.GetAsync("/");
@@ -120,12 +120,12 @@ public sealed class ServerV11Tests : IDisposable
 
         using var client = CreateNoRedirectClient(new Uri(server.BoundUrls[0]));
 
-        // Health stays open & reports 1.1.0.
+        // Health stays open & reports 1.1.1.
         using var health = await client.GetAsync("/api/health");
         Assert.Equal(HttpStatusCode.OK, health.StatusCode);
         using (var doc = JsonDocument.Parse(await health.Content.ReadAsStringAsync()))
         {
-            Assert.Equal("1.1.0", doc.RootElement.GetProperty("version").GetString());
+            Assert.Equal("1.1.1", doc.RootElement.GetProperty("version").GetString());
         }
 
         // Root HTML redirects 302 to /pin.

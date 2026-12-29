@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
 using Nwzl.Core.Common;
@@ -15,27 +16,37 @@ public sealed record LockInspection(
     bool IsLegacyFormat);
 
 /// <summary>
-/// Single-instance lock: holds an exclusive writer handle on &lt;dir&gt;/nwzl.lock and writes
-/// structured JSON metadata (pid, processName, startedAtUtc). Also parses legacy plain-PID lock files
-/// and detects stale/reused PIDs via ProcessProbe.
+/// Single-instance lock: combines an in-process registry (needed on Unix where FileShare.Read / flock
+/// can allow re-entry from the same process) with an exclusive writer handle on &lt;dir&gt;/nwzl.lock
+/// storing structured JSON metadata (pid, processName, startedAtUtc). Also parses legacy plain-PID
+/// lock files and detects stale/reused PIDs via ProcessProbe.
 /// </summary>
 public sealed class SingleInstanceLock : IDisposable
 {
     private static readonly Encoding Utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+    private static readonly ConcurrentDictionary<string, byte> HeldInProcess =
+        new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
     private readonly FileStream _stream;
+    private readonly string _fullPath;
+    private int _disposed;
     public string Path { get; }
 
-    private SingleInstanceLock(FileStream stream, string path)
+    private SingleInstanceLock(FileStream stream, string path, string fullPath)
     {
         _stream = stream;
         Path = path;
+        _fullPath = fullPath;
     }
 
     public static SingleInstanceLock? TryAcquire(string path, params string[] expectedProcessNames)
     {
+        string fullPath = System.IO.Path.GetFullPath(path);
+        if (!HeldInProcess.TryAdd(fullPath, 0))
+            return null;
+
         try
         {
-            var dir = System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(path));
+            var dir = System.IO.Path.GetDirectoryName(fullPath);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
 
             var fs = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read);
@@ -51,6 +62,7 @@ public sealed class SingleInstanceLock : IDisposable
                         if (ProcessProbe.IsProcessAlive(record.Pid, names))
                         {
                             fs.Dispose();
+                            HeldInProcess.TryRemove(fullPath, out _);
                             return null;
                         }
                     }
@@ -68,7 +80,7 @@ public sealed class SingleInstanceLock : IDisposable
                 fs.SetLength(0);
                 fs.Write(bytes, 0, bytes.Length);
                 fs.Flush(flushToDisk: true);
-                return new SingleInstanceLock(fs, path);
+                return new SingleInstanceLock(fs, path, fullPath);
             }
             catch
             {
@@ -78,7 +90,13 @@ public sealed class SingleInstanceLock : IDisposable
         }
         catch (IOException)
         {
+            HeldInProcess.TryRemove(fullPath, out _);
             return null;
+        }
+        catch
+        {
+            HeldInProcess.TryRemove(fullPath, out _);
+            throw;
         }
     }
 
@@ -149,7 +167,10 @@ public sealed class SingleInstanceLock : IDisposable
 
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
         try { _stream.Dispose(); } catch { }
         try { File.Delete(Path); } catch { }
+        HeldInProcess.TryRemove(_fullPath, out _);
     }
 }

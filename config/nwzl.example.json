@@ -72,12 +72,13 @@
     ],
     "namingRules": [
       {
-        "name": "episode",
-        "pattern": "(?i)(?:ep|episode)[\\s._-]*(\\d+)",
+        "name": "preserve_existing_prefix",
+        "pattern": "^([^\\s]+)\\s+(?:第\\d+期(?:\\s*预告)?|番外|\\d+月\\d+日)(?=$|\\s)",
         "kind": "ep",
         "episodeGroup": 1,
         "monthGroup": 1,
-        "dayGroup": 2
+        "dayGroup": 2,
+        "preservePrefix": true
       },
       {
         "name": "episode_preview",
@@ -85,7 +86,17 @@
         "kind": "ep_preview",
         "episodeGroup": 1,
         "monthGroup": 1,
-        "dayGroup": 2
+        "dayGroup": 2,
+        "prefixFormat": "{folder} 第{ep:00}期 预告"
+      },
+      {
+        "name": "episode",
+        "pattern": "(?i)(?:ep|episode)[\\s._-]*(\\d+)",
+        "kind": "ep",
+        "episodeGroup": 1,
+        "monthGroup": 1,
+        "dayGroup": 2,
+        "prefixFormat": "{folder} 第{ep:00}期"
       },
       {
         "name": "month_day",
@@ -93,7 +104,8 @@
         "kind": "date",
         "episodeGroup": 1,
         "monthGroup": 1,
-        "dayGroup": 2
+        "dayGroup": 2,
+        "prefixFormat": "{folder} {month}月{day}日"
       },
       {
         "name": "extra",
@@ -101,7 +113,8 @@
         "kind": "extra",
         "episodeGroup": 1,
         "monthGroup": 1,
-        "dayGroup": 2
+        "dayGroup": 2,
+        "prefixFormat": "{folder} 番外"
       }
     ],
     "extraHeaders": {}

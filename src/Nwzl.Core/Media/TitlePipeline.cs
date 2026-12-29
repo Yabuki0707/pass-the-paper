@@ -142,6 +142,14 @@ public static class TitlePipeline
 {
     private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(200);
     private static readonly Regex WhitespaceCollapse = new(@"\s+", RegexOptions.CultureInvariant, RegexTimeout);
+    private static readonly Regex PrefixTokenRegex = new(
+        @"\{([a-zA-Z0-9_]+)(?::([^{}]+))?\}",
+        RegexOptions.CultureInvariant,
+        RegexTimeout);
+    private static readonly Regex PythonIntFormatRegex = new(
+        @"^(?:0)?(\d+)[dD]$",
+        RegexOptions.CultureInvariant,
+        RegexTimeout);
     private static readonly Regex BuiltInSeriesPrefixRegex = new(
         @"^(?:(?:第\s*\d+\s*[期集话回章](?:\s*(?:预告|先导片?|花絮|番外|特别篇|加更|纯享|SP))?)|(?:(?:番外|特别篇|加更|纯享|预告|先导片?|花絮)(?:\s*第?\s*\d+\s*[期集话回章]?)?)|(?:S\d{1,2}E\d{1,3}(?:\s*(?:SP|OVA|Preview))?)|(?:(?:EP|SP)\s*\d{1,3}))(?=$|[\s_\-·:：、\[\]（）()【】])",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
@@ -620,22 +628,25 @@ public static class TitlePipeline
 
             bool isDupSibling = !seenKeys.Add(video.ContentKey);
             string ext = Path.GetExtension(video.FileName);
-            string baseTitle = SanitizeFileNameStem(rec.Title!, maxTitleLen);
-            if (string.IsNullOrWhiteSpace(baseTitle))
+            string rawTitle = SanitizeFileNameStem(rec.Title!, 200);
+            if (string.IsNullOrWhiteSpace(rawTitle))
             {
                 skipped++;
                 continue;
             }
 
             string stem = Path.GetFileNameWithoutExtension(video.FileName);
-            string? preservedPrefix = ExtractPreservedPrefix(stem, rules, cfg.PreserveSeriesPrefixes);
-            string finalTitle = ApplyPreservedPrefix(preservedPrefix, baseTitle, maxTitleLen);
+            string? resolvedPrefix = ExtractPreservedPrefix(stem, video.Folder, rules, cfg.PreserveSeriesPrefixes);
 
             string suffix = isDupSibling && !string.IsNullOrWhiteSpace(options.DuplicateSuffix)
                 ? " " + SanitizeFileNameStem(options.DuplicateSuffix, 24)
                 : "";
 
-            int effectiveMaxLen = Math.Max(maxTitleLen, preservedPrefix is { Length: > 0 } ? preservedPrefix.Length + 16 : maxTitleLen);
+            // Prefix and its separating space do not consume maxTitleLength budget.
+            int effectiveMaxLen = resolvedPrefix is { Length: > 0 }
+                ? Math.Min(200, resolvedPrefix.Length + 1 + maxTitleLen)
+                : maxTitleLen;
+            string finalTitle = ApplyPreservedPrefix(resolvedPrefix, rawTitle, maxTitleLen, effectiveMaxLen);
             string desiredName = ComposeTargetName(finalTitle, suffix, ext, effectiveMaxLen);
             if (string.Equals(video.FileName, desiredName, StringComparison.Ordinal))
             {
@@ -1380,23 +1391,34 @@ public static class TitlePipeline
 
     private static string? ExtractPreservedPrefix(
         string fileStem,
+        string folder,
         IReadOnlyList<CompiledNamingRule> rules,
         bool preserveSeriesPrefixes)
     {
         if (string.IsNullOrWhiteSpace(fileStem)) return null;
         string trimmedStem = fileStem.Trim();
 
-        // 1. User-configured naming rules marked PreservePrefix = true take precedence.
+        // 1. User-configured naming rules with PrefixFormat or PreservePrefix = true take precedence in order.
         foreach (var rule in rules)
         {
-            if (!rule.Config.PreservePrefix) continue;
+            bool hasFormat = !string.IsNullOrWhiteSpace(rule.Config.PrefixFormat);
+            if (!hasFormat && !rule.Config.PreservePrefix) continue;
+
             Match m;
             try { m = rule.Regex.Match(trimmedStem); }
             catch (RegexMatchTimeoutException) { continue; }
             if (!m.Success) continue;
 
+            if (hasFormat)
+            {
+                string? rendered = RenderPrefixFormat(rule.Config.PrefixFormat!, m, rule.Config, folder);
+                if (!string.IsNullOrWhiteSpace(rendered))
+                    return rendered;
+                continue;
+            }
+
             string raw = m.Value.Trim().TrimEnd('_', '-', '·', ':', '：', '、');
-            string clean = SanitizeFileNameStem(raw, 28);
+            string clean = SanitizeFileNameStem(raw, 48);
             if (!string.IsNullOrWhiteSpace(clean))
                 return clean;
         }
@@ -1409,7 +1431,7 @@ public static class TitlePipeline
                 var m = BuiltInSeriesPrefixRegex.Match(trimmedStem);
                 if (m.Success)
                 {
-                    string clean = SanitizeFileNameStem(m.Value.Trim(), 28);
+                    string clean = SanitizeFileNameStem(m.Value.Trim(), 48);
                     if (!string.IsNullOrWhiteSpace(clean))
                         return clean;
                 }
@@ -1420,19 +1442,162 @@ public static class TitlePipeline
         return null;
     }
 
-    private static string ApplyPreservedPrefix(string? prefix, string baseTitle, int maxTitleLength)
+    private static string? RenderPrefixFormat(string template, Match m, NamingRuleConfig cfg, string folder)
+    {
+        string leafFolder = GetLeafFolderName(folder);
+        string relFolder = string.IsNullOrWhiteSpace(folder) ? "" : folder.Replace('/', ' ').Trim();
+        bool missingRequired = false;
+
+        string rendered;
+        try
+        {
+            rendered = PrefixTokenRegex.Replace(template, token =>
+            {
+                string key = token.Groups[1].Value;
+                string? format = token.Groups[2].Success ? token.Groups[2].Value : null;
+                string keyLower = key.ToLowerInvariant();
+
+                string value;
+                bool allowEmpty = false;
+                switch (keyLower)
+                {
+                    case "folder":
+                    case "src":
+                        value = leafFolder;
+                        allowEmpty = true;
+                        break;
+                    case "relfolder":
+                    case "fullfolder":
+                        value = relFolder;
+                        allowEmpty = true;
+                        break;
+                    case "match":
+                        value = m.Value.Trim();
+                        break;
+                    case "ep":
+                    case "episode":
+                        value = GetGroupValue(m, cfg.EpisodeGroup);
+                        break;
+                    case "year":
+                    case "y":
+                        value = m.Groups.Count > 1 && cfg.MonthGroup != 1 && m.Groups[1].Value.Length == 4
+                            ? m.Groups[1].Value
+                            : "";
+                        break;
+                    case "month":
+                    case "m":
+                        value = GetGroupValue(m, cfg.MonthGroup);
+                        break;
+                    case "day":
+                    case "d":
+                        value = GetGroupValue(m, cfg.DayGroup);
+                        break;
+                    case "group":
+                        if (!string.IsNullOrEmpty(format)
+                            && int.TryParse(format, NumberStyles.Integer, CultureInfo.InvariantCulture, out int gIdx))
+                        {
+                            value = GetGroupValue(m, gIdx);
+                            format = null;
+                        }
+                        else
+                        {
+                            value = "";
+                        }
+                        break;
+                    default:
+                        if (keyLower.StartsWith("group", StringComparison.Ordinal)
+                            && int.TryParse(keyLower.AsSpan(5), NumberStyles.Integer, CultureInfo.InvariantCulture, out int gn))
+                        {
+                            value = GetGroupValue(m, gn);
+                        }
+                        else if (int.TryParse(keyLower, NumberStyles.Integer, CultureInfo.InvariantCulture, out int numIdx))
+                        {
+                            value = GetGroupValue(m, numIdx);
+                        }
+                        else
+                        {
+                            return token.Value;
+                        }
+                        break;
+                }
+
+                if (string.IsNullOrEmpty(value))
+                {
+                    if (!allowEmpty) missingRequired = true;
+                    return "";
+                }
+
+                return FormatTokenValue(value, format);
+            });
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return null;
+        }
+
+        if (missingRequired)
+            return null;
+
+        string clean = SanitizeFileNameStem(rendered, 48);
+        return string.IsNullOrWhiteSpace(clean) ? null : clean;
+    }
+
+    private static string GetLeafFolderName(string folder)
+    {
+        if (string.IsNullOrWhiteSpace(folder)) return "";
+        string norm = folder.Replace('\\', '/').TrimEnd('/');
+        int slash = norm.LastIndexOf('/');
+        return slash >= 0 ? norm[(slash + 1)..] : norm;
+    }
+
+    private static string FormatTokenValue(string rawValue, string? format)
+    {
+        if (string.IsNullOrWhiteSpace(format))
+            return rawValue;
+
+        string fmt = format.Trim();
+        if (int.TryParse(rawValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out int num))
+        {
+            try
+            {
+                var pyMatch = PythonIntFormatRegex.Match(fmt);
+                if (pyMatch.Success
+                    && int.TryParse(pyMatch.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int width)
+                    && width is >= 1 and <= 12)
+                {
+                    return num.ToString($"D{width}", CultureInfo.InvariantCulture);
+                }
+                return num.ToString(fmt, CultureInfo.InvariantCulture);
+            }
+            catch (FormatException)
+            {
+                return rawValue;
+            }
+            catch (RegexMatchTimeoutException)
+            {
+                return rawValue;
+            }
+        }
+
+        return rawValue;
+    }
+
+    private static string ApplyPreservedPrefix(string? prefix, string rawTitle, int maxTitleLength, int maxFinalLength)
     {
         if (string.IsNullOrWhiteSpace(prefix))
-            return baseTitle;
+            return TruncateSafe(rawTitle, maxTitleLength).TrimEnd('.', ' ');
 
         string normPrefix = WhitespaceCollapse.Replace(prefix.Trim(), "");
-        string normTitle = WhitespaceCollapse.Replace(baseTitle.Trim(), "");
+        string normTitle = WhitespaceCollapse.Replace(rawTitle.Trim(), "");
         if (normTitle.StartsWith(normPrefix, StringComparison.OrdinalIgnoreCase))
-            return baseTitle;
+            return TruncateSafe(rawTitle, maxFinalLength).TrimEnd('.', ' ');
 
-        int remaining = Math.Max(8, maxTitleLength - prefix.Length - 1);
-        string body = TruncateSafe(baseTitle, remaining).TrimEnd('.', ' ');
-        return string.IsNullOrEmpty(body) ? prefix : $"{prefix} {body}";
+        string body = TruncateSafe(rawTitle, maxTitleLength).TrimEnd('.', ' ');
+        if (string.IsNullOrEmpty(body))
+            return prefix;
+
+        string combined = $"{prefix} {body}";
+        return TruncateSafe(combined, maxFinalLength).TrimEnd('.', ' ');
     }
 
     private static string GetGroupValue(Match m, int groupIdx)

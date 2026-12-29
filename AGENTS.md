@@ -1,4 +1,4 @@
-# AGENTS.md — Machine-First Handbook for `nwzl` (`v1.1.0`)
+# AGENTS.md — Machine-First Handbook for `nwzl` (`v1.1.1`)
 
 `nwzl` (**拿我纸来 / `pass-the-paper`**) is an **Agent-first** single-solution .NET 10 CLI for multi-lane downloading, pluggable external sources (`IDownloadSource`), AI-assisted title/tag/archive curation, HEVC compatibility repair, safe deduplication, manifest/subtitle/sprite indexing, and hardened local HTTPS/PWA playback.
 
@@ -29,7 +29,7 @@ This file is written directly for AI Agents (Claude Code, Codex, Antigravity, Cu
 
 ---
 
-## 2. Exact Command Surface (`v1.1.0`)
+## 2. Exact Command Surface (`v1.1.1`)
 
 Do **not** invent flags outside this table.
 
@@ -43,7 +43,7 @@ Do **not** invent flags outside this table.
 | `nwzl lanes` | `list\|probe\|restart [--config <path>] [--lane <name>] [--json]` | No | Inspect, probe, or restart enabled `usque` lanes (never `direct`) |
 | `nwzl sources` | `list\|resolve [--config <path>] [--url <uri>] [--file <path>] [--source <name>] [--json]` | No | Inspect registered sources (`pikpak`/`direct`/`external`) or probe URLs |
 | `nwzl archive build` | `[--config <path>] [--json]` | Yes | Build `download_archive.json` & UTF-8 BOM RFC-4180 `.csv` |
-| `nwzl title` | `run\|apply\|status [--config <path>] [--apply-only] [--dry-run] [--preview-llm] [--limit <n>] [--only <kw>] [--force] [--json]` | Yes | Vision AI titles (keeps `第NN期`/`番外`/`EP`/`SxxExx` prefixes by default via `preserveSeriesPrefixes`), optional non-filename tags (`enableTags`), safe rename (`rename-log.json` chains honored by `nwzl run`) |
+| `nwzl title` | `run\|apply\|status [--config <path>] [--apply-only] [--dry-run] [--preview-llm] [--limit <n>] [--only <kw>] [--force] [--json]` | Yes | Vision AI titles (keeps `第NN期`/`番外`/`EP`/`SxxExx` prefixes via `preserveSeriesPrefixes`, custom `preservePrefix` / `prefixFormat` rules without consuming `maxTitleLength` budget), optional non-filename tags (`enableTags`), safe rename (`rename-log.json` chains honored by `nwzl run`) |
 | `nwzl manifest build` | `[--config <path>] [--incremental] [--force] [--no-sprites] [--json]` | Yes | Probe media, detect HEVC, discover `.vtt`/`.srt` subtitles, build thumbs/sprites & `manifest.json` |
 | `nwzl transcode` | `[--config <path>] [--dry-run] [--apply] [--replace] [--all] [--out <dir>] [--crf <n>] [--max-height <n>] [--audio-bitrate <ab>] [--concurrency <n>] [--only <kw>] [--limit <n>] [--report <path>] [--json]` | Yes (with `--apply`) | Repair HEVC/incompatible videos to H.264/AAC MP4 (`faststart`); `.bak` kept on `--replace` |
 | `nwzl dedupe` | `[--config <path>] [--dry-run] [--move-to-trash] [--trash-dir <dir>] [--log <path>] [--probe-dimensions] [--fast] [--json]` | Yes (with `--move-to-trash`) | Exact fingerprint + SHA-256 duplicate finder; moves to trash dir with `dedupe-log.json` undo manifest |
