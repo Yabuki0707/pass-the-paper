@@ -84,7 +84,7 @@ public sealed class MediaServerOptions
 /// </summary>
 public sealed class MediaServer : IAsyncDisposable
 {
-    private const string ServiceVersion = "1.1.5";
+    private const string ServiceVersion = "1.1.6";
     private const string SessionCookieName = "nwzl_session";
     private const string SessionVersionPrefix = "v1";
     private const int SessionLifetimeDays = 30;
@@ -226,7 +226,7 @@ public sealed class MediaServer : IAsyncDisposable
 
     private static readonly byte[] ServiceWorkerScript = Encoding.UTF8.GetBytes("""
         'use strict';
-        const CACHE_NAME = 'nwzl-shell-v1.1.5';
+        const CACHE_NAME = 'nwzl-shell-v1.1.6';
         const SHELL_PATHS = new Set([
           '/',
           '/index.html',

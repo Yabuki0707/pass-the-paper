@@ -49,6 +49,10 @@
   border-radius: var(--r-lg);
   background: #000;
   box-shadow: 0 0 0 1px var(--line-2), var(--shadow-4);
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
 }
 .stage:not(.show-ui),
 .stage:not(.show-ui) video { cursor: none; }
@@ -61,6 +65,11 @@
   object-fit: contain;
   background: #000;
   cursor: pointer;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-user-drag: none;
   filter: brightness(var(--v-bright, 1));
   transition: filter var(--dur-3) var(--ease-out);
 }
@@ -100,12 +109,21 @@ body.is-blur .stage.is-paused video { filter: blur(34px) saturate(.7) brightness
   padding: 18px 22px 34px;
   pointer-events: none;
   opacity: 0;
+  visibility: hidden;
   transform: translateY(-8px);
   background: linear-gradient(180deg, rgba(0, 0, 0, .66), rgba(0, 0, 0, 0));
-  transition: opacity var(--dur-2), transform var(--dur-3) var(--ease-out);
+  transition:
+    opacity var(--dur-2) var(--ease-out),
+    transform var(--dur-3) var(--ease-out),
+    visibility 0s linear var(--dur-2);
 }
 .stage:fullscreen .stage__top { display: flex; }
-.stage.show-ui .stage__top { opacity: 1; transform: none; }
+.stage.show-ui .stage__top {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+  transition-delay: 0s;
+}
 
 .stage__top .src {
   display: inline-flex;
@@ -161,12 +179,12 @@ body.is-blur .stage.is-paused video { filter: blur(34px) saturate(.7) brightness
   transition: opacity var(--dur-3), transform var(--dur-4) var(--ease-spring), box-shadow var(--dur-2);
 }
 .bigplay .ic { width: 34px; height: 34px; margin-left: 4px; }
-.stage.is-paused:not(.is-loading):not(.has-error) .bigplay {
+.stage.is-paused.show-ui:not(.is-loading):not(.has-error) .bigplay {
   opacity: 1;
   transform: scale(1);
   pointer-events: auto;
 }
-.stage.is-paused:not(.is-loading):not(.has-error) .bigplay:hover {
+.stage.is-paused.show-ui:not(.is-loading):not(.has-error) .bigplay:hover {
   transform: scale(1.06);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, .42),
@@ -176,7 +194,7 @@ body.is-blur .stage.is-paused video { filter: blur(34px) saturate(.7) brightness
     0 0 0 10px rgba(255, 138, 31, .12),
     0 0 60px -6px var(--brand-glow);
 }
-.stage.is-paused:not(.is-loading):not(.has-error) .bigplay:active { transform: scale(.94); transition-duration: var(--dur-1); }
+.stage.is-paused.show-ui:not(.is-loading):not(.has-error) .bigplay:active { transform: scale(.94); transition-duration: var(--dur-1); }
 .stage.is-ended .bigplay .ic { margin-left: 0; }
 
 /* 点击画面时的中心反馈 */
@@ -275,6 +293,8 @@ body.is-blur .stage.is-paused video { filter: blur(34px) saturate(.7) brightness
   gap: 14px;
   padding: 24px;
   text-align: center;
+  -webkit-user-select: text;
+  user-select: text;
   background: radial-gradient(80% 80% at 50% 40%, rgba(44, 14, 19, .92), rgba(8, 8, 10, .97));
 }
 .stage.has-error .stage__error { display: flex; }

@@ -21,8 +21,16 @@
   var speedMenu = null;
   var ccMenu = null;
   var loopA = null, loopB = null;
+  var HOLD_MS = 350;
   var brightness = 1;
+  var boosted = false;
+  var boostRateBackup = 1;
   var suppressClickUntil = 0;
+  var suppressContextUntil = 0;
+  var suppressMoveUntil = 0;
+  var hidePoint = null;
+  var lastMousePos = null;
+  var tapTimer = 0;
   var touch = {
     active: false,
     id: null,
@@ -34,9 +42,17 @@
     mode: '',         // '' | 'vol' | 'bright' | 'boost'
     moved: false,
     longTimer: 0,
-    prevRate: 1,
     lastTapAt: 0,
     lastTapZone: ''
+  };
+  var mouse = {
+    active: false,
+    id: null,
+    startX: 0,
+    startY: 0,
+    moved: false,
+    mode: '',         // '' | 'boost'
+    longTimer: 0
   };
 
   var drag = null;                   // 拖动进度条时的状态
@@ -187,18 +203,86 @@
 
     video.addEventListener('click', function () {
       if (performance.now() < suppressClickUntil) return;
-      toggle();
+      if (menuOpen()) {
+        closeMenus();
+        poke();
+        return;
+      }
+      clearTimeout(tapTimer);
+      tapTimer = setTimeout(function () {
+        tapTimer = 0;
+        toggleUi();
+      }, 220);
     });
     video.addEventListener('dblclick', function () {
+      clearTimeout(tapTimer);
+      tapTimer = 0;
       if (performance.now() < suppressClickUntil) return;
       toggleFs();
     });
     els.bigplay.addEventListener('click', toggle);
 
-    stage.addEventListener('pointermove', poke);
-    stage.addEventListener('pointerdown', poke);
-    stage.addEventListener('pointerleave', function () {
+    stage.addEventListener('pointermove', function (e) {
+      if (e.pointerType !== 'mouse' && e.pointerType !== 'pen') return;
+      lastMousePos = { x: e.clientX, y: e.clientY };
+      if (mouse.active && e.pointerId === mouse.id) {
+        if (!mouse.moved && (Math.abs(e.clientX - mouse.startX) > 10 || Math.abs(e.clientY - mouse.startY) > 10)) {
+          mouse.moved = true;
+          clearTimeout(mouse.longTimer);
+          mouse.longTimer = 0;
+        }
+      }
+      if (mouse.mode === 'boost') return;
+      if (isGestureExcluded(e.target)) {
+        poke();
+        return;
+      }
+      if (performance.now() < suppressMoveUntil) return;
+      if (hidePoint) {
+        if (Math.abs(e.clientX - hidePoint.x) <= 4 && Math.abs(e.clientY - hidePoint.y) <= 4) return;
+        hidePoint = null;
+      }
+      poke();
+    });
+    stage.addEventListener('pointerdown', function (e) {
+      if (isGestureExcluded(e.target)) {
+        poke();
+        return;
+      }
+      if (e.pointerType !== 'mouse' || e.button !== 0 || !cur || !cur.ok) return;
+      clearMouseHold();
+      mouse.active = true;
+      mouse.id = e.pointerId;
+      mouse.startX = e.clientX;
+      mouse.startY = e.clientY;
+      mouse.moved = false;
+      mouse.mode = '';
+      mouse.longTimer = setTimeout(function () {
+        if (!mouse.active || mouse.moved || video.paused || !cur || !cur.ok) return;
+        mouse.mode = 'boost';
+        startBoost();
+      }, HOLD_MS);
+    });
+    stage.addEventListener('pointerup', endMouseHold);
+    stage.addEventListener('pointercancel', endMouseHold);
+    window.addEventListener('pointerup', endMouseHold);
+    window.addEventListener('blur', cancelAllGestures);
+    stage.addEventListener('pointerleave', function (e) {
+      if (e.pointerType !== 'mouse' && e.pointerType !== 'pen') return;
+      if (mouse.active) return;
       if (!video.paused && !drag && !menuOpen()) stage.classList.remove('show-ui');
+    });
+    stage.addEventListener('selectstart', function (e) {
+      if (!isGestureExcluded(e.target)) e.preventDefault();
+    });
+    stage.addEventListener('dragstart', function (e) {
+      if (e.target === video) e.preventDefault();
+    });
+    stage.addEventListener('contextmenu', function (e) {
+      if (isGestureExcluded(e.target)) return;
+      if (touch.active || boosted || performance.now() < suppressContextUntil) {
+        e.preventDefault();
+      }
     });
 
     bindTouchGestures();
@@ -306,7 +390,7 @@
     if (!built) build();
     opts = opts || {};
     clearCountdown();
-    cancelTouchGesture();
+    cancelAllGestures();
     loopA = null;
     loopB = null;
     hideError();
@@ -382,7 +466,7 @@
     if (!built) return;
     persist(true);
     clearCountdown();
-    cancelTouchGesture();
+    cancelAllGestures();
     stopAmb();
     clearTimeout(idleTimer);
     loopA = null;
@@ -439,6 +523,7 @@
   }
 
   function onPause() {
+    cancelAllGestures();
     stage.classList.add('is-paused');
     setPlayIcon(false);
     poke();
@@ -560,7 +645,7 @@
   }
 
   function syncRateUI() {
-    if (touch.mode === 'boost') return;
+    if (boosted) return;
     var r = video.playbackRate || 1;
     els['c-speed'].querySelector('.menu__label').textContent = r + '×';
     if (speedMenu) speedMenu.setValue(String(r), r + '×');
@@ -568,6 +653,11 @@
 
   function menuOpen() {
     return (speedMenu && speedMenu.isOpen()) || (ccMenu && ccMenu.isOpen());
+  }
+
+  function closeMenus() {
+    if (speedMenu && speedMenu.isOpen()) speedMenu.close();
+    if (ccMenu && ccMenu.isOpen()) ccMenu.close();
   }
 
   /* ── 字幕轨道 ────────────────────────────────────────────── */
@@ -787,11 +877,9 @@
       touch.longTimer = setTimeout(function () {
         if (!touch.active || touch.moved || video.paused || !cur || !cur.ok) return;
         touch.mode = 'boost';
-        touch.prevRate = video.playbackRate || 1;
-        video.playbackRate = 2;
-        stage.classList.add('is-speed-boost');
-        showStickyOsd('forward', '2× 倍速');
-      }, 450);
+        suppressContextUntil = performance.now() + 800;
+        startBoost();
+      }, HOLD_MS);
     }, { passive: true });
 
     stage.addEventListener('touchmove', function (e) {
@@ -843,17 +931,26 @@
       cancelTouchGesture();
 
       if (wasMode === 'boost' || wasMode === 'vol' || wasMode === 'bright') {
-        suppressClickUntil = endedAt + 350;
+        suppressClickUntil = endedAt + 400;
+        if (wasMode === 'boost') suppressContextUntil = endedAt + 400;
         clearTimeout(osdTimer);
         osdTimer = setTimeout(function () { els.osd.classList.remove('is-on'); }, 520);
         return;
       }
 
-      if (!wasMoved && heldMs < 350) {
+      if (!wasMoved && heldMs < HOLD_MS) {
+        if (menuOpen()) {
+          suppressClickUntil = endedAt + 400;
+          closeMenus();
+          poke();
+          return;
+        }
         var zone = startX < r.width / 3 ? 'left' : (startX > (r.width * 2) / 3 ? 'right' : 'mid');
-        if (zone !== 'mid' && touch.lastTapZone === zone && (endedAt - touch.lastTapAt) < 320) {
+        if (zone !== 'mid' && touch.lastTapZone === zone && (endedAt - touch.lastTapAt) < 300) {
+          clearTimeout(tapTimer);
+          tapTimer = 0;
           e.preventDefault();
-          suppressClickUntil = endedAt + 380;
+          suppressClickUntil = endedAt + 400;
           touch.lastTapAt = 0;
           touch.lastTapZone = '';
           seekBy(zone === 'left' ? -10 : 10);
@@ -861,6 +958,19 @@
         }
         touch.lastTapAt = endedAt;
         touch.lastTapZone = zone;
+        suppressClickUntil = endedAt + 400;
+        clearTimeout(tapTimer);
+        if (zone === 'mid') {
+          tapTimer = 0;
+          toggleUi();
+        } else {
+          tapTimer = setTimeout(function () {
+            tapTimer = 0;
+            toggleUi();
+          }, 250);
+        }
+      } else if (!wasMoved) {
+        suppressClickUntil = endedAt + 400;
       }
     }, { passive: false });
 
@@ -870,6 +980,57 @@
         els.osd.classList.remove('is-on');
       }
     }, { passive: true });
+  }
+
+  function clearSelection() {
+    try {
+      var sel = window.getSelection && window.getSelection();
+      if (sel && !sel.isCollapsed && sel.removeAllRanges) sel.removeAllRanges();
+    } catch (err) { /* 忽略 */ }
+  }
+
+  function startBoost() {
+    if (!cur || !cur.ok || video.paused || boosted) return;
+    boosted = true;
+    boostRateBackup = video.playbackRate || 1;
+    clearSelection();
+    video.playbackRate = 2;
+    stage.classList.add('is-speed-boost');
+    showStickyOsd('forward', '2× 倍速');
+  }
+
+  function stopBoost() {
+    if (!boosted) return;
+    boosted = false;
+    stage.classList.remove('is-speed-boost');
+    if (video) video.playbackRate = boostRateBackup || store.getPref('rate') || 1;
+    syncRateUI();
+  }
+
+  function endMouseHold(e) {
+    if (!mouse.active || (e && e.pointerId !== undefined && mouse.id !== e.pointerId)) return;
+    var wasBoost = mouse.mode === 'boost';
+    var endedAt = performance.now();
+    clearMouseHold();
+    if (wasBoost) {
+      suppressClickUntil = endedAt + 400;
+      clearTimeout(osdTimer);
+      osdTimer = setTimeout(function () { els.osd.classList.remove('is-on'); }, 520);
+    }
+  }
+
+  function clearMouseHold() {
+    clearTimeout(mouse.longTimer);
+    mouse.longTimer = 0;
+    if (mouse.mode === 'boost') {
+      mouse.mode = '';
+      stopBoost();
+      els.osd.classList.remove('is-on');
+    }
+    mouse.active = false;
+    mouse.id = null;
+    mouse.mode = '';
+    mouse.moved = false;
   }
 
   function findTouch(list, id) {
@@ -884,15 +1045,20 @@
     touch.longTimer = 0;
     if (touch.mode === 'boost') {
       touch.mode = '';
-      stage.classList.remove('is-speed-boost');
-      if (video) video.playbackRate = touch.prevRate || store.getPref('rate') || 1;
-      syncRateUI();
+      stopBoost();
       els.osd.classList.remove('is-on');
     }
     touch.active = false;
     touch.id = null;
     touch.mode = '';
     touch.moved = false;
+  }
+
+  function cancelAllGestures() {
+    clearTimeout(tapTimer);
+    tapTimer = 0;
+    cancelTouchGesture();
+    clearMouseHold();
   }
 
   function showStickyOsd(icon, text) {
@@ -1126,6 +1292,7 @@
 
   /** 有操作时显示控件；播放中静止 2.8 秒后自动隐藏 */
   function poke() {
+    hidePoint = null;
     stage.classList.add('show-ui');
     clearTimeout(idleTimer);
     if (video.paused || drag || menuOpen()) return;
@@ -1133,6 +1300,21 @@
       if (video.paused || drag || menuOpen()) return;
       stage.classList.remove('show-ui');
     }, 2800);
+  }
+
+  function hideUi() {
+    if (drag || menuOpen()) return;
+    clearTimeout(idleTimer);
+    idleTimer = 0;
+    stage.classList.remove('show-ui');
+    suppressMoveUntil = performance.now() + 260;
+    hidePoint = lastMousePos ? { x: lastMousePos.x, y: lastMousePos.y } : null;
+  }
+
+  function toggleUi() {
+    if (!cur || !cur.ok) return;
+    if (stage.classList.contains('show-ui')) hideUi();
+    else poke();
   }
 
   /* ── 环境光 ──────────────────────────────────────────────── */
